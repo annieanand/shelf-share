@@ -20,7 +20,7 @@ const stars = n => n ? `<span class="stars" aria-label="${n} out of 5 stars">${'
 const cov = (b, sm) => coverSrc(b) ? `<img class="cov${sm ? ' sm' : ''}" src="${esc(coverSrc(b))}" alt="Cover of ${esc(b.title)}" loading="lazy">` : `<div class="cov gen${sm ? ' sm' : ''}" style="--c:${color(b)}" aria-hidden="true"><b>${esc(b.title)}</b><span>${esc(b.author)}</span></div>`;
 function toast(t) { const el = $('#toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => el.style.display = 'none', 4200); }
 const opt = GENRES.map(g => `<option>${esc(g)}</option>`).join('');
-$('#genre').insertAdjacentHTML('beforeend', opt); $('#mg').innerHTML = opt; $('#mg').value = 'Fiction';
+$('#genre').insertAdjacentHTML('beforeend', opt); $('#mg').innerHTML = '<option value="">Pick it for me</option>' + opt; $('#mg').value = '';
 
 /* setup check */
 if (!firebaseConfig || String(firebaseConfig.apiKey || '').startsWith('PASTE')) {
@@ -150,6 +150,7 @@ function editorHTML(b) {
   <label for="edRev">Your take (what neighbors should know)</label><textarea id="edRev" data-ed="review" maxlength="600">${esc(v.review)}</textarea>
   <label for="edGenre">Genre</label><select id="edGenre" data-ed="genre">${GENRES.map(g => `<option${g === v.genre ? ' selected' : ''}>${esc(g)}</option>`).join('')}</select>
   <label for="edDesc">Description</label><textarea id="edDesc" data-ed="description" maxlength="1500">${esc(v.description)}</textarea>
+  <div class="row" style="margin:0"><button type="button" class="ghost" id="edFill">Fill in genre &amp; description</button><span class="note" id="edFillNote"></span></div>
   <div class="row"><button type="button" id="edSave">Save</button><button type="button" class="ghost" id="edCancel">Cancel</button></div></div>`;
 }
 
@@ -197,12 +198,20 @@ document.addEventListener('click', async e => {
   } else if (ds.edit) { editing = ds.edit; ed = {}; coverOpts = []; coverFor = null; renderMine(); }
   else if (ds.star) { const b = books.find(x => x.id === editing); const n = +ds.star; ed.rating = ({ ...b, ...ed }.rating === n) ? 0 : n; renderMine(); }
   else if (t.id === 'edNoPhoto') { ed.coverPhoto = ''; renderMine(); }
+  else if (t.id === 'edFill') { const b = books.find(x => x.id === editing); if (!b) return; t.disabled = true; $('#edFillNote').textContent = 'Looking it up…';
+    try { const f = await enrich({ title: b.title, author: b.author, isbn: b.isbn || '', olKey: '', coverUrl: b.coverUrl, description: '', subjects: b.subjects || [] });
+      const v = { ...b, ...ed }; let got = 0;
+      if (f.description && !String(v.description || '').trim()) { ed.description = f.description.slice(0, 1500); got++; }
+      if (!WEAK(f.genre) && (WEAK(v.genre) || v.genre === 'Fiction' && f.genre !== 'Fiction')) { ed.genre = f.genre; got++; }
+      if (f.subjects?.length) ed.subjects = f.subjects.slice(0, 30);
+      renderMine(); const n = $('#edFillNote'); if (n) n.textContent = got ? 'Filled in. Check it over, then press Save.' : 'Nothing new found online. You can type it in yourself.';
+    } catch { const n = $('#edFillNote'); if (n) n.textContent = 'Couldn’t look it up right now. Try again in a moment.'; t.disabled = false; } }
   else if (t.id === 'edFindCovers') { const b = books.find(x => x.id === editing); if (!b) return; t.disabled = true; const note = $('#edCoverNote'); if (note) note.textContent = 'Looking for covers…';
     const found = await findCovers(b); coverFor = b.id; coverOpts = found; renderMine(); const n = $('#edCoverNote'); if (n) n.textContent = found.length ? `Found ${found.length}. Tap one to use it.` : 'No covers found online. You can snap your own instead.'; }
   else if (ds.covopt != null) { const u = coverOpts[+ds.covopt]; if (u) { ed.coverUrl = u; ed.coverPhoto = ''; renderMine(); const n = $('#edCoverNote'); if (n) n.textContent = 'Cover picked. Press Save to keep it.'; } }
   else if (t.id === 'edCancel') { editing = null; ed = {}; renderMine(); }
   else if (t.id === 'edSave') {
-    const id = editing, ch = {}; for (const k of ['rating', 'review', 'genre', 'description', 'coverPhoto', 'coverUrl']) if (k in ed) ch[k] = typeof ed[k] === 'string' ? ed[k].trim() : ed[k];
+    const id = editing, ch = {}; for (const k of ['rating', 'review', 'genre', 'description', 'coverPhoto', 'coverUrl', 'subjects']) if (k in ed) ch[k] = typeof ed[k] === 'string' ? ed[k].trim() : ed[k];
     editing = null; ed = {}; renderMine(); if (Object.keys(ch).length) updateDoc(doc(db, 'books', id), ch).then(() => toast('Saved.')).catch(fail);
   } else if (ds.add != null) { const r = results[+ds.add]; if (r) addBook(r, t); }
   else if (ds.pick != null) { const b = picks[+ds.pick]; if (!b) return; sel = b.id; location.hash = '#browse'; setTimeout(() => { render(); $('#detail').scrollIntoView({ block: 'start' }); }, 30); }
@@ -246,16 +255,46 @@ function guessGenre(subjects) {
   for (const [re, g] of map) if (re.test(s)) return g;
   return subjects.length ? 'Nonfiction' : 'Other';
 }
+const WEAK = g => !g || g === 'Other' || g === 'Nonfiction';
+// Description words are a weaker signal than subject tags, so only the clearer ones count.
+function genreFromText(t) {
+  const s = String(t || '').toLowerCase();
+  const map = [[/\b(murder|detective|thriller|killer|investigat)/, 'Mystery & thriller'], [/\b(fantasy|wizard|dragon|magic|galaxy|starship|dystopia|alien)/, 'Sci-fi & fantasy'], [/\b(memoir|autobiograph|biography of|life of)/, 'Biography & memoir'], [/\b(recipes|cookbook|cooking)/, 'Cooking'], [/\b(poems|poetry)/, 'Poetry'], [/\b(business|leaders|startup|company|entrepreneur|management)/, 'Business'], [/\b(habits|self-help|your life|productivity)/, 'Self-help'], [/\b(scientist|science|brain|health|medicine|evolution)/, 'Science & health'], [/\b(history|historian|century|war)\b/, 'History'], [/\b(romance|falls in love|love story)/, 'Romance'], [/\b(novel|story of)/, 'Fiction']];
+  for (const [re, g] of map) if (re.test(s)) return g;
+  return '';
+}
+function pickGenre(b) {
+  if (b.genreSet && GENRES.includes(b.genre)) return b.genre;
+  const g = guessGenre(b.subjects || []);
+  if (!WEAK(g)) return g;
+  return genreFromText(b.description) || g;
+}
 async function getJSON(u) { const r = await fetch(u); if (!r.ok) throw new Error(r.status); return r.json(); }
 const OLF = 'key,title,author_name,cover_i,isbn,subject';
 const fromOL = (d, isbn) => ({ title: String(d.title || ''), author: String((d.author_name || [])[0] || ''), coverUrl: d.cover_i ? `https://covers.openlibrary.org/b/id/${Number(d.cover_i) | 0}-M.jpg` : '', olKey: /^\/works\/OL\d+W$/.test(d.key || '') ? d.key : '', isbn: isbn || String((d.isbn || [])[0] || ''), genre: guessGenre(d.subject || []), subjects: (d.subject || []).slice(0, 30).map(x => String(x).toLowerCase().slice(0, 60)), description: '' });
 async function googleLookup(q) {
-  try { const j = await getJSON('https://www.googleapis.com/books/v1/volumes?maxResults=1&q=' + encodeURIComponent(q)); const v = j.items?.[0]?.volumeInfo; if (!v) return null;
+  try { const u = 'https://www.googleapis.com/books/v1/volumes?maxResults=1&q=' + encodeURIComponent(q);
+    let j; try { j = await getJSON(u); } catch { j = await getJSON(u + '&key=' + encodeURIComponent(firebaseConfig.apiKey)); }
+    const v = j.items?.[0]?.volumeInfo; if (!v) return null;
     return { title: String(v.title || ''), author: String((v.authors || [])[0] || ''), coverUrl: safeImg(String(v.imageLinks?.thumbnail || '').replace(/^http:/, 'https:')), description: strip(v.description), genre: guessGenre(v.categories || []), subjects: (v.categories || []).slice(0, 10).map(x => String(x).toLowerCase().slice(0, 60)), isbn: '' }; } catch { return null; }
 }
-async function enrich(b) {
-  if (b.olKey && !b.description) { try { const w = await getJSON(`https://openlibrary.org${b.olKey}.json`); const d = typeof w.description === 'object' ? w.description?.value : w.description; if (d) b.description = strip(d); } catch { } }
-  if (!b.description || !b.coverUrl) { const g = await googleLookup(b.isbn ? 'isbn:' + b.isbn : `intitle:${b.title}${b.author ? ' inauthor:' + b.author : ''}`); if (g) { b.description ||= g.description; b.coverUrl ||= g.coverUrl; if (!b.subjects?.length) b.subjects = g.subjects; } }
+async function enrich(b, light) {
+  const subj = new Set((b.subjects || []).map(x => String(x).toLowerCase().slice(0, 60)));
+  if (!b.olKey && b.title) {
+    try { const j = await getJSON(`https://openlibrary.org/search.json?title=${encodeURIComponent(b.title)}${b.author ? '&author=' + encodeURIComponent(b.author) : ''}&fields=${OLF}&limit=1`); const d = j.docs?.[0];
+      if (d) { const o = fromOL(d); b.olKey = o.olKey; b.coverUrl ||= o.coverUrl; b.author ||= o.author; b.isbn ||= o.isbn; o.subjects.forEach(x => subj.add(x)); } } catch { }
+  }
+  if (b.olKey) {
+    try { const w = await getJSON(`https://openlibrary.org${b.olKey}.json`); const d = typeof w.description === 'object' ? w.description?.value : w.description;
+      if (d && !b.description) b.description = strip(d);
+      (w.subjects || []).slice(0, 40).forEach(x => subj.add(String(x).toLowerCase().slice(0, 60))); } catch { }
+  }
+  b.subjects = [...subj].slice(0, 30);
+  if (!light && (!b.description || !b.coverUrl || WEAK(pickGenre(b)))) {
+    const g = await googleLookup(b.isbn ? 'isbn:' + b.isbn : `intitle:${b.title}${b.author ? ' inauthor:' + b.author : ''}`);
+    if (g) { b.description ||= g.description; b.coverUrl ||= g.coverUrl; g.subjects.forEach(x => subj.add(x)); b.subjects = [...subj].slice(0, 30); }
+  }
+  b.genre = pickGenre(b);
   return b;
 }
 async function byIsbn(isbn) {
@@ -273,17 +312,18 @@ function renderResults() {
 async function addBook(r, btn) {
   if (btn) { btn.disabled = true; btn.textContent = 'Adding…'; }
   try {
-    const full = await enrich({ ...r });
+    const full = (r.description && !WEAK(r.genre)) ? { ...r } : await enrich({ ...r });
     await addDoc(collection(db, 'books'), { ownerId: me.uid, ownerName: myName, title: full.title.slice(0, 200), author: full.author.slice(0, 120), genre: GENRES.includes(full.genre) ? full.genre : 'Other', description: String(full.description || '').slice(0, 1500), coverUrl: safeImg(full.coverUrl), coverPhoto: '', subjects: (full.subjects || []).slice(0, 30).map(x => String(x).toLowerCase().slice(0, 60)), isbn: String(full.isbn || '').slice(0, 20), rating: 0, review: '', status: 'available', lentTo: '', lentToName: '', createdAt: serverTimestamp() });
     if (btn) btn.textContent = 'Added ✓'; toast(`Added ${full.title}. Rate it under My shelf.`);
   } catch { if (btn) { btn.disabled = false; btn.textContent = 'Add to my shelf'; } fail(); }
 }
 $('#searchForm').onsubmit = async e => {
   e.preventDefault(); const q = $('#sq').value.trim(), st = $('#searchStatus'); if (!q) return; st.textContent = 'Searching…';
-  try { results = await search(q); st.textContent = results.length ? 'Pick yours:' : 'No matches. Try fewer words, or add it by hand.'; renderResults(); }
+  try { results = await search(q); st.textContent = results.length ? 'Pick yours:' : 'No matches. Try fewer words, or add it by hand.'; renderResults();
+    const mine = results; mine.forEach(r => enrich(r, true).then(() => { if (results === mine) renderResults(); }).catch(() => { })); }
   catch { st.textContent = 'Search isn’t responding right now. Try again in a moment.'; }
 };
-$('#manual').onsubmit = e => { e.preventDefault(); const title = $('#mt').value.trim(); if (!title) return; addBook({ title, author: $('#ma').value.trim(), genre: $('#mg').value, coverUrl: '', isbn: '', olKey: '', description: '' }); $('#mt').value = $('#ma').value = ''; };
+$('#manual').onsubmit = e => { e.preventDefault(); const title = $('#mt').value.trim(); if (!title) return; addBook({ title, author: $('#ma').value.trim(), genre: $('#mg').value, genreSet: !!$('#mg').value, coverUrl: '', isbn: '', olKey: '', description: '' }); $('#mt').value = $('#ma').value = ''; };
 
 /* barcode scanning */
 const isbnOk = s => /^97[89]\d{10}$/.test(s);
