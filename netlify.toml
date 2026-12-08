@@ -1,4 +1,2 @@
-# Plain static site: no build step, publish the repository root.
 [build]
   publish = "."
-  command = ""
