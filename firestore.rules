@@ -1,0 +1,30 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    // Only signed-in people with a verified @berkeley.edu email can do anything.
+    function berkeley() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.matches('.*@([a-z0-9-]+[.])*berkeley[.]edu$');
+    }
+    match /users/{uid} {
+      allow read: if berkeley();
+      allow write: if berkeley() && request.auth.uid == uid;
+    }
+    match /books/{id} {
+      allow read: if berkeley();
+      allow create: if berkeley() && request.resource.data.ownerId == request.auth.uid;
+      allow update: if berkeley() && resource.data.ownerId == request.auth.uid
+                    && request.resource.data.ownerId == request.auth.uid;
+      allow delete: if berkeley() && resource.data.ownerId == request.auth.uid;
+    }
+    match /requests/{id} {
+      allow read: if berkeley() && (resource.data.ownerId == request.auth.uid
+                                 || resource.data.requesterId == request.auth.uid);
+      allow create: if berkeley() && request.resource.data.requesterId == request.auth.uid
+                    && request.resource.data.status == 'pending';
+      allow update: if berkeley() && resource.data.ownerId == request.auth.uid;
+      allow delete: if berkeley() && resource.data.requesterId == request.auth.uid;
+    }
+  }
+}

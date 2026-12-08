@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shelf Share</title>
+<meta name="description" content="Borrow books from fellow Berkeley students. Add your shelf, browse your neighbors', and ask to borrow.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght,SOFT@9..144,400..700,100&family=Nunito:wght@400;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head><body>
+<header class="band"><div class="wrap">
+ <div class="top"><div><h1>Shelf Share</h1><p>The books on Berkeley shelves, open to borrow. Pull up a chair.</p></div>
+ <div class="right"><div class="stat" id="stat"></div>
+ <svg class="hero" viewBox="0 0 240 170" aria-hidden="true"><path d="M44 170V82a56 56 0 0 1 112 0v88z" fill="#fdf6e3" opacity=".12"/><path d="M54 170V84a46 46 0 0 1 92 0v86z" fill="#2c3818" opacity=".55"/><path d="M54 170V84a46 46 0 0 1 92 0v86z" fill="none" stroke="#f1dfae" stroke-width="3"/><path d="M100 38v132M54 104h92M54 138h92M70 66q30 18 60 0" fill="none" stroke="#f1dfae" stroke-width="1.8" opacity=".75"/><circle cx="118" cy="62" r="2" fill="#f1dfae" opacity=".9"/><circle cx="76" cy="90" r="1.5" fill="#f1dfae" opacity=".7"/>
+ <g><rect x="6" y="156" width="52" height="12" rx="3" fill="#9e3426"/><rect x="10" y="145" width="44" height="11" rx="3" fill="#f1dfae"/><rect x="4" y="134" width="48" height="11" rx="3" fill="#2f5a3a"/><rect x="14" y="134" width="3" height="11" fill="#d8aa4c"/></g>
+ <ellipse cx="199" cy="166" rx="34" ry="5" fill="#ffe9a8" opacity=".25"/><rect x="176" y="158" width="46" height="9" rx="4.5" fill="#d8aa4c"/><rect x="196" y="122" width="5" height="38" fill="#d8aa4c"/><path d="M170 126q29-30 58 0z" fill="#2f5a3a"/><path d="M170 126h58" stroke="#d8aa4c" stroke-width="3" stroke-linecap="round"/><ellipse cx="199" cy="130" rx="24" ry="5" fill="#ffe9a8" opacity=".55"/></svg></div></div>
+ <nav aria-label="Sections" id="nav" hidden><a href="#browse">Browse the shelf</a><a href="#add">Add my books</a><a href="#find">Find a book</a><a href="#mine">My shelf <span class="pill" id="badge" hidden></span></a><button class="link" id="signout">Sign out</button></nav>
+</div></header>
+
+<main class="band"><div class="wrap">
+ <div class="banner" id="banner" hidden></div>
+
+ <section id="v-signin" class="view">
+  <div class="card signin">
+   <h2>Welcome in</h2>
+   <p class="meta">Shelf Share is just for the Berkeley community. Sign in with your @berkeley.edu account.</p>
+   <button id="google">Sign in with Berkeley Google</button>
+   <p class="or">or get a sign-in link by email</p>
+   <form id="emailForm" class="row"><input type="email" id="email" placeholder="you@berkeley.edu" required aria-label="Berkeley email"><button class="ghost" type="submit">Email me a link</button></form>
+   <div class="status" id="signinStatus" aria-live="polite"></div>
+  </div>
+ </section>
+
+ <section id="v-name" class="view">
+  <div class="card signin"><h2>What should neighbors call you?</h2><p class="meta">Shown next to your books and requests.</p>
+   <form id="nameForm" class="row"><input id="nameIn" maxlength="40" required aria-label="Your name"><button type="submit">Save</button></form></div>
+ </section>
+
+ <section class="view" id="v-browse">
+  <div class="tools"><input type="search" id="q" placeholder="Search title or author" aria-label="Search title or author">
+   <select id="genre" aria-label="Genre"><option value="">All genres</option></select>
+   <label class="chk"><input type="checkbox" id="avail"> Available now</label></div>
+  <div class="case" id="case"><div class="empty">Loading the shelf…</div></div>
+  <div class="legend"><span><span class="dot"></span>Your books</span><span>Faded spines are lent out</span><span>Tap a spine to see more</span></div>
+  <div id="detail"></div>
+ </section>
+
+ <section class="view" id="v-add">
+  <div class="cols">
+   <div>
+    <h2>Scan a barcode</h2><p class="meta">Take a photo of the barcode on the back of the book. The cover and description fill in automatically.</p>
+    <label class="drop"><input type="file" id="scan" accept="image/*" capture="environment"><span><b>Take or choose a photo of the barcode</b><br><span class="note">Fill the frame with the barcode, in good light</span></span></label>
+    <div class="status" id="scanStatus" aria-live="polite"></div>
+    <h2 class="sec">Or search by title</h2>
+    <form id="searchForm" class="row"><input id="sq" placeholder="Title, author, or both" aria-label="Search for a book" required><button type="submit">Search</button></form>
+    <div class="status" id="searchStatus" aria-live="polite"></div>
+   </div>
+   <div><div id="results" class="list"></div>
+    <details class="card sec"><summary>Can't find it? Add it by hand</summary>
+     <form id="manual" style="display:grid;gap:12px;margin-top:12px">
+      <div><label for="mt">Title</label><input id="mt" required maxlength="200"></div>
+      <div><label for="ma">Author</label><input id="ma" maxlength="120"></div>
+      <div><label for="mg">Genre</label><select id="mg"></select></div>
+      <button type="submit">Add book</button></form></details>
+   </div>
+  </div>
+ </section>
+
+ <section class="view" id="v-find">
+  <h2>What are you in the mood for?</h2><p class="meta">Type a few words, like "cozy mystery", "startup memoir" or an author you love. This searches titles, authors, genres, descriptions and owners' reviews.</p>
+  <form id="findForm" class="row"><input id="fq" maxlength="200" placeholder="cozy mystery for a long flight" aria-label="What you're looking for" required><button type="submit">Find books</button></form>
+  <div class="status" id="findStatus" aria-live="polite"></div>
+  <div class="list" id="picks"></div>
+ </section>
+
+ <section class="view" id="v-mine">
+  <h2>My shelf</h2>
+  <div class="sec"><h3>Requests for your books</h3><div id="incoming"></div></div>
+  <div class="sec"><h3>Out on loan</h3><div id="loans"></div></div>
+  <div class="sec"><h3>Books you asked for</h3><div id="outgoing"></div></div>
+  <div class="sec"><h3>Your books</h3><div id="mybooks"></div></div>
+ </section>
+ <footer class="sec">Signed-in Berkeley users see every book and its owner. Borrow requests, notes and email addresses are seen only by the two people involved. Covers and descriptions come from Open Library and Google Books.</footer>
+</div></main>
+<div id="toast" role="status"></div>
+<script type="module" src="app.js"></script>
+</body></html>

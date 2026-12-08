@@ -1,0 +1,259 @@
+import firebaseConfig from './config.js';
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, sendSignInLinkToEmail, isSignInWithEmailLink, signInWithEmailLink, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import { getFirestore, collection, doc, addDoc, setDoc, updateDoc, deleteDoc, getDoc, onSnapshot, query, where, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const GENRES = ['Fiction', 'Mystery & thriller', 'Sci-fi & fantasy', 'Romance', 'Nonfiction', 'Biography & memoir', 'History', 'Business', 'Science & health', 'Self-help', 'Cooking', 'Kids & YA', 'Poetry', 'Other'];
+const COLORS = ['#6e7c36', '#9e3426', '#2f5a3a', '#7a4f8a', '#b7862a', '#3b3f33', '#a65d2e', '#41708a', '#7a2f4f', '#55651f', '#8a5a3e', '#2f5d50', '#9c3d54', '#5a5f4b'];
+const BERKELEY = /@([a-z0-9-]+\.)*berkeley\.edu$/i;
+const hash = s => { let h = 7; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
+const color = b => COLORS[GENRES.indexOf(b.genre)] || COLORS[hash(b.title) % COLORS.length];
+const ms = t => (t && t.toMillis ? t.toMillis() : Number(t) || 0);
+const day = t => ms(t) ? new Date(ms(t)).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+const safeImg = u => (typeof u === 'string' && /^https:\/\/(covers\.openlibrary\.org|books\.google\.com|books\.googleusercontent\.com)\//.test(u)) ? u : '';
+const stars = n => n ? `<span class="stars" aria-label="${n} out of 5 stars">${'★'.repeat(n)}${'☆'.repeat(5 - n)}</span>` : '';
+const cov = (b, sm) => safeImg(b.coverUrl) ? `<img class="cov${sm ? ' sm' : ''}" src="${esc(b.coverUrl)}" alt="Cover of ${esc(b.title)}" loading="lazy">` : `<div class="cov gen${sm ? ' sm' : ''}" style="--c:${color(b)}" aria-hidden="true"><b>${esc(b.title)}</b><span>${esc(b.author)}</span></div>`;
+function toast(t) { const el = $('#toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => el.style.display = 'none', 4200); }
+const opt = GENRES.map(g => `<option>${esc(g)}</option>`).join('');
+$('#genre').insertAdjacentHTML('beforeend', opt); $('#mg').innerHTML = opt; $('#mg').value = 'Fiction';
+
+/* setup check */
+if (!firebaseConfig || String(firebaseConfig.apiKey || '').startsWith('PASTE')) {
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('on'));
+  const b = $('#banner'); b.hidden = false; b.textContent = 'Almost there: paste your Firebase settings into config.js (step 1 of the setup guide), then upload the folder again.';
+  throw new Error('Shelf Share: config.js is not filled in yet');
+}
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+let me = null, myName = '', books = [], incoming = [], outgoing = [], sel = null, editing = null, ed = {}, results = [], picks = [];
+let unsubs = [];
+
+/* views */
+const VIEWS = ['browse', 'add', 'find', 'mine'];
+function show(v) { document.querySelectorAll('.view').forEach(x => x.classList.toggle('on', x.id === 'v-' + v)); document.querySelectorAll('nav a').forEach(a => a.getAttribute('href') === '#' + v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')); }
+function route() { if (!me) return show('signin'); if (!myName) return show('name'); show(VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'browse'); }
+addEventListener('hashchange', route);
+
+/* sign in */
+$('#google').onclick = async () => {
+  const p = new GoogleAuthProvider(); p.setCustomParameters({ hd: 'berkeley.edu', prompt: 'select_account' });
+  try { await signInWithPopup(auth, p); } catch (e) { $('#signinStatus').textContent = e?.code === 'auth/popup-closed-by-user' ? '' : 'Google sign-in didn’t finish. Try again, or use the email link.'; }
+};
+$('#emailForm').onsubmit = async e => {
+  e.preventDefault(); const email = $('#email').value.trim().toLowerCase(); const st = $('#signinStatus');
+  if (!BERKELEY.test(email)) { st.textContent = 'Please use your @berkeley.edu address.'; return; }
+  try { await sendSignInLinkToEmail(auth, email, { url: location.origin + location.pathname, handleCodeInApp: true }); localStorage.setItem('ssEmail', email); st.textContent = `Check ${email} for a sign-in link. It may take a minute, and can land in spam.`; }
+  catch (err) { st.textContent = 'That link didn’t send. Check the address and try again.'; }
+};
+if (isSignInWithEmailLink(auth, location.href)) {
+  (async () => {
+    let email = localStorage.getItem('ssEmail');
+    if (!email) { show('signin'); $('#signinStatus').textContent = 'Almost in: type the same Berkeley email you used, then press Enter.'; }
+    const finish = async em => { try { await signInWithEmailLink(auth, em, location.href); localStorage.removeItem('ssEmail'); history.replaceState(null, '', location.pathname + '#browse'); } catch { $('#signinStatus').textContent = 'That sign-in link has expired or was already used. Ask for a new one.'; } };
+    if (email) finish(email);
+    else $('#emailForm').onsubmit = e => { e.preventDefault(); finish($('#email').value.trim().toLowerCase()); };
+  })();
+}
+$('#signout').onclick = () => signOut(auth);
+
+onAuthStateChanged(auth, async u => {
+  unsubs.forEach(f => f()); unsubs = []; books = []; incoming = []; outgoing = [];
+  if (u && !(u.emailVerified && BERKELEY.test(u.email || ''))) {
+    await signOut(auth); me = null; route(); $('#signinStatus').textContent = 'Shelf Share is only for @berkeley.edu accounts. Sign in with your Berkeley account.'; $('#nav').hidden = true; return;
+  }
+  me = u; $('#nav').hidden = !u;
+  if (!u) { myName = ''; route(); $('#stat').textContent = ''; return; }
+  try { const s = await getDoc(doc(db, 'users', u.uid)); myName = s.exists() ? String(s.data().name || '') : ''; } catch { myName = ''; }
+  if (!myName) { $('#nameIn').value = (u.displayName || u.email.split('@')[0]).slice(0, 40); }
+  route(); listen();
+});
+$('#nameForm').onsubmit = async e => {
+  e.preventDefault(); const n = $('#nameIn').value.trim().slice(0, 40); if (!n) return;
+  try { await setDoc(doc(db, 'users', me.uid), { name: n }); myName = n; route(); } catch { toast('That didn’t save. Try again.'); }
+};
+
+/* data */
+function clean(b, id) {
+  return { id, ownerId: String(b.ownerId || ''), ownerName: String(b.ownerName || 'A neighbor').slice(0, 40), title: String(b.title || 'Untitled').slice(0, 200), author: String(b.author || '').slice(0, 120), genre: GENRES.includes(b.genre) ? b.genre : 'Other', description: String(b.description || '').slice(0, 1500), coverUrl: safeImg(b.coverUrl), isbn: String(b.isbn || '').slice(0, 20), rating: Math.max(0, Math.min(5, Number(b.rating) | 0)), review: String(b.review || '').slice(0, 600), status: b.status === 'lent' ? 'lent' : 'available', lentToName: String(b.lentToName || '').slice(0, 40), createdAt: b.createdAt };
+}
+function listen() {
+  const t = setTimeout(() => { if (!listen.ok) { const b = $('#banner'); b.hidden = false; b.textContent = 'Can’t reach the shelf yet. Check your connection.'; } }, 10000);
+  unsubs.push(onSnapshot(collection(db, 'books'), s => { listen.ok = true; clearTimeout(t); $('#banner').hidden = true; books = s.docs.map(d => clean(d.data(), d.id)).sort((a, b) => a.title.localeCompare(b.title)); render(); }, err => { clearTimeout(t); const b = $('#banner'); b.hidden = false; b.textContent = 'The shelf couldn’t load. If you just set this up, check that the Firestore rules were published (setup step 1).'; }));
+  const rq = d => ({ id: d.id, ...d.data() });
+  unsubs.push(onSnapshot(query(collection(db, 'requests'), where('ownerId', '==', me.uid)), s => { incoming = s.docs.map(rq); render(); }, () => { }));
+  unsubs.push(onSnapshot(query(collection(db, 'requests'), where('requesterId', '==', me.uid)), s => { outgoing = s.docs.map(rq); render(); }, () => { }));
+}
+const fail = () => toast('That didn’t save. Check your connection and try again.');
+
+/* render */
+function render() {
+  const owners = new Set(books.map(b => b.ownerId)).size;
+  $('#stat').innerHTML = `<b>${books.length}</b> books on <b>${owners}</b> ${owners === 1 ? 'shelf' : 'shelves'}`;
+  renderShelf(); renderDetail(); renderMine();
+}
+function renderShelf() {
+  const q = $('#q').value.trim().toLowerCase(), g = $('#genre').value, av = $('#avail').checked;
+  const list = books.filter(b => (!q || (b.title + ' ' + b.author).toLowerCase().includes(q)) && (!g || b.genre === g) && (!av || b.status === 'available'));
+  const c = $('#case');
+  if (!books.length) { c.innerHTML = '<div class="empty"><b>The shelf is empty.</b><br>Be the first: <a href="#add">add a book</a>.</div>'; return; }
+  if (!list.length) { c.innerHTML = '<div class="empty">No books match that search.</div>'; return; }
+  c.innerHTML = list.map(b => { const h = hash(b.id), H = 128 + h % 46, W = Math.max(30, Math.min(52, 22 + b.title.length * .9)) | 0;
+    return `<div class="slot"><button class="sp${b.status === 'lent' ? ' out' : ''}${b.ownerId === me?.uid ? ' mine' : ''}${sel === b.id ? ' sel' : ''}" data-id="${esc(b.id)}" style="--h:${H}px;--w:${W}px;--c:${color(b)}" aria-label="${esc(b.title + (b.author ? ' by ' + b.author : ''))}" title="${esc(b.title)}"><span>${esc(b.title)}</span></button></div>`; }).join('');
+}
+function renderDetail() {
+  const d = $('#detail'), b = books.find(x => x.id === sel); if (!b) { d.innerHTML = ''; return; }
+  const keep = $('#bnote')?.value || '';
+  const mine = b.ownerId === me.uid, who = mine ? 'You' : b.ownerName;
+  const pend = outgoing.find(r => r.bookId === b.id && r.status === 'pending');
+  let act = '';
+  if (mine) act = `<p class="note">This one is on your shelf. Rate it or change it under <a href="#mine">My shelf</a>.</p>`;
+  else if (pend) act = `<p>You asked on ${esc(day(pend.createdAt))}. Waiting to hear from ${esc(b.ownerName)}.</p><button class="ghost" data-cancel="${esc(pend.id)}">Cancel request</button>`;
+  else act = `${b.status === 'lent' ? '<p class="note">It’s out on loan right now. You can still ask to be next.</p>' : ''}<label for="bnote">Note to ${esc(b.ownerName)} (optional)</label><textarea id="bnote" maxlength="500" placeholder="When you could pick it up"></textarea><p class="note">${esc(b.ownerName)} will see your name and Berkeley email.</p><div class="row"><button id="borrow">Ask to borrow</button></div>`;
+  d.innerHTML = `<div class="detail"><div class="card"><div class="bookhead">${cov(b)}<div><span class="tag ${b.status === 'lent' ? 'lent' : 'ok'}">${b.status === 'lent' ? 'Lent out' : 'Available'}</span><h2 style="margin-top:10px">${esc(b.title)}</h2><p class="meta">${esc(b.author || 'Author unknown')} · ${esc(b.genre)}</p><p style="margin:0">Owned by <b>${esc(who)}</b></p></div></div>${b.description ? `<p class="desc">${esc(b.description)}</p>` : ''}${b.rating || b.review ? `<div class="take"><b>${esc(mine ? 'Your' : b.ownerName + '’s')} take</b> ${stars(b.rating)}${b.review ? `<div class="quote">“${esc(b.review)}”</div>` : ''}</div>` : ''}</div><div class="card">${act}</div></div>`;
+  if (keep && $('#bnote')) $('#bnote').value = keep;
+}
+function renderMine() {
+  if (!me) return;
+  const kept = {}; document.querySelectorAll('[data-reply]').forEach(x => kept[x.dataset.reply] = x.value);
+  const inc = incoming.filter(r => r.status === 'pending').sort((a, b) => ms(b.createdAt) - ms(a.createdAt)), loans = incoming.filter(r => r.status === 'approved'), out = outgoing.filter(r => r.status !== 'returned').sort((a, b) => ms(b.createdAt) - ms(a.createdAt));
+  const badge = $('#badge'); badge.hidden = !inc.length; badge.textContent = inc.length;
+  const none = t => `<p class="note">${t}</p>`;
+  $('#incoming').innerHTML = inc.length ? inc.map(r => `<div class="item"><div class="t"><b>${esc(r.bookTitle)}</b><div>${esc(r.requesterName)} (${esc(r.requesterEmail)}) asked on ${esc(day(r.createdAt))}</div>${r.note ? `<div class="quote">“${esc(r.note)}”</div>` : ''}<input data-reply="${esc(r.id)}" maxlength="300" placeholder="Reply, like a pickup time and place" style="margin-top:8px"></div><div class="row"><button data-approve="${esc(r.id)}">Lend it</button><button class="ghost" data-decline="${esc(r.id)}">Not now</button></div></div>`).join('') : none('No requests right now.');
+  $('#loans').innerHTML = loans.length ? loans.map(r => `<div class="item"><div class="t"><b>${esc(r.bookTitle)}</b><div>With ${esc(r.requesterName)} (${esc(r.requesterEmail)}) since ${esc(day(r.updatedAt || r.createdAt))}</div></div><button class="ghost" data-returned="${esc(r.id)}">Mark returned</button></div>`).join('') : none('Nothing out on loan.');
+  const lab = { pending: 'Waiting', approved: 'Yes, it’s yours to borrow', declined: 'Not this time' };
+  $('#outgoing').innerHTML = out.length ? out.map(r => `<div class="item"><div class="t"><b>${esc(r.bookTitle)}</b><div>From ${esc(r.ownerName)} · <span class="tag ${r.status === 'approved' ? 'ok' : r.status === 'declined' ? 'lent' : ''}">${esc(lab[r.status] || r.status)}</span></div>${r.reply ? `<div class="quote">${esc(r.ownerName)}: “${esc(r.reply)}”</div>` : ''}${r.status === 'approved' && r.ownerEmail ? `<div class="note">Reach ${esc(r.ownerName)} at ${esc(r.ownerEmail)}</div>` : ''}</div>${r.status === 'pending' ? `<button class="ghost" data-cancel="${esc(r.id)}">Cancel</button>` : ''}</div>`).join('') : none('You haven’t asked for anything yet.');
+  const mb = books.filter(b => b.ownerId === me.uid);
+  $('#mybooks').innerHTML = mb.length ? mb.map(b => `<div class="item"><div class="lead">${cov(b, 1)}<div class="t"><b>${esc(b.title)}</b><div>${esc(b.author || 'Author unknown')} · ${esc(b.genre)} · <span class="tag ${b.status === 'lent' ? 'lent' : 'ok'}">${b.status === 'lent' ? 'Lent to ' + esc(b.lentToName) : 'On your shelf'}</span></div>${stars(b.rating)}</div></div><div class="row" style="margin:0">${editing === b.id ? '' : `<button class="ghost" data-edit="${esc(b.id)}">Rate &amp; review</button>`}<button class="warn" data-remove="${esc(b.id)}">Remove</button></div>${editing === b.id ? editorHTML(b) : ''}</div>`).join('') : none('No books yet. <a href="#add">Add your first.</a>');
+  document.querySelectorAll('[data-reply]').forEach(x => { if (kept[x.dataset.reply]) x.value = kept[x.dataset.reply]; });
+}
+function editorHTML(b) {
+  const v = { ...b, ...ed };
+  return `<div class="editor card"><label>Your rating</label><div class="starpick" role="group" aria-label="Your rating">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-star="${n}" aria-label="${n} star${n > 1 ? 's' : ''}" aria-pressed="${v.rating === n}">${n <= v.rating ? '★' : '☆'}</button>`).join('')}</div>
+  <label for="edRev">Your take (what neighbors should know)</label><textarea id="edRev" data-ed="review" maxlength="600">${esc(v.review)}</textarea>
+  <label for="edGenre">Genre</label><select id="edGenre" data-ed="genre">${GENRES.map(g => `<option${g === v.genre ? ' selected' : ''}>${esc(g)}</option>`).join('')}</select>
+  <label for="edDesc">Description</label><textarea id="edDesc" data-ed="description" maxlength="1500">${esc(v.description)}</textarea>
+  <div class="row"><button type="button" id="edSave">Save</button><button type="button" class="ghost" id="edCancel">Cancel</button></div></div>`;
+}
+
+/* browse + borrow */
+$('#q').oninput = renderShelf; $('#genre').onchange = renderShelf; $('#avail').onchange = renderShelf;
+$('#case').onclick = e => { const s = e.target.closest('.sp'); if (!s) return; sel = s.dataset.id; renderShelf(); renderDetail(); $('#detail').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth', block: 'nearest' }); };
+document.addEventListener('click', async e => {
+  const t = e.target.closest('button'); if (!t || !me) return; const ds = t.dataset;
+  if (t.id === 'borrow') {
+    const b = books.find(x => x.id === sel); if (!b) return; t.disabled = true;
+    try { await addDoc(collection(db, 'requests'), { bookId: b.id, bookTitle: b.title, ownerId: b.ownerId, ownerName: b.ownerName, ownerEmail: '', requesterId: me.uid, requesterName: myName, requesterEmail: me.email, note: ($('#bnote')?.value || '').trim().slice(0, 500), status: 'pending', reply: '', createdAt: serverTimestamp(), updatedAt: serverTimestamp() }); toast('Asked! You’ll see the answer under My shelf.'); }
+    catch { fail(); t.disabled = false; }
+  } else if (ds.cancel) { deleteDoc(doc(db, 'requests', ds.cancel)).catch(fail); }
+  else if (ds.approve || ds.decline) {
+    const id = ds.approve || ds.decline, r = incoming.find(x => x.id === id); if (!r) return;
+    const reply = (document.querySelector(`[data-reply="${CSS.escape(id)}"]`)?.value || '').trim().slice(0, 300); t.disabled = true;
+    try {
+      await updateDoc(doc(db, 'requests', id), { status: ds.approve ? 'approved' : 'declined', reply, ownerEmail: ds.approve ? me.email : '', updatedAt: serverTimestamp() });
+      if (ds.approve) await updateDoc(doc(db, 'books', r.bookId), { status: 'lent', lentTo: r.requesterId, lentToName: r.requesterName });
+      toast(ds.approve ? `Lent! ${r.requesterName} can now see your email to arrange pickup.` : 'Let them know, kindly done.');
+    } catch { fail(); t.disabled = false; }
+  } else if (ds.returned) {
+    const r = incoming.find(x => x.id === ds.returned); if (!r) return; t.disabled = true;
+    try { await updateDoc(doc(db, 'requests', r.id), { status: 'returned', updatedAt: serverTimestamp() }); await updateDoc(doc(db, 'books', r.bookId), { status: 'available', lentTo: '', lentToName: '' }); } catch { fail(); t.disabled = false; }
+  } else if (ds.remove) {
+    if (t.textContent !== 'Remove for good?') { t.textContent = 'Remove for good?'; return; }
+    deleteDoc(doc(db, 'books', ds.remove)).catch(fail);
+  } else if (ds.edit) { editing = ds.edit; ed = {}; renderMine(); }
+  else if (ds.star) { const b = books.find(x => x.id === editing); const n = +ds.star; ed.rating = ({ ...b, ...ed }.rating === n) ? 0 : n; renderMine(); }
+  else if (t.id === 'edCancel') { editing = null; ed = {}; renderMine(); }
+  else if (t.id === 'edSave') {
+    const id = editing, ch = {}; for (const k of ['rating', 'review', 'genre', 'description']) if (k in ed) ch[k] = typeof ed[k] === 'string' ? ed[k].trim() : ed[k];
+    editing = null; ed = {}; renderMine(); if (Object.keys(ch).length) updateDoc(doc(db, 'books', id), ch).then(() => toast('Saved.')).catch(fail);
+  } else if (ds.add != null) { const r = results[+ds.add]; if (r) addBook(r, t); }
+  else if (ds.pick != null) { const b = picks[+ds.pick]; if (!b) return; sel = b.id; location.hash = '#browse'; setTimeout(() => { render(); $('#detail').scrollIntoView({ block: 'start' }); }, 30); }
+});
+$('#mybooks').addEventListener('input', e => { const k = e.target.dataset?.ed; if (k) ed[k] = e.target.value; });
+$('#mybooks').addEventListener('change', e => { const k = e.target.dataset?.ed; if (k) ed[k] = e.target.value; });
+
+/* covers + descriptions from Open Library, with Google Books as a fallback */
+const strip = s => { const t = new DOMParser().parseFromString(String(s || ''), 'text/html').body.textContent || ''; return t.split(/\n-{3,}/)[0].replace(/\[(.*?)\]\(.*?\)/g, '$1').trim().slice(0, 1500); };
+function guessGenre(subjects) {
+  const s = subjects.join(' | ').toLowerCase();
+  const map = [[/mystery|detective|thriller|crime|suspense/, 'Mystery & thriller'], [/science fiction|fantasy|dragons|magic|dystopia/, 'Sci-fi & fantasy'], [/romance|love stor/, 'Romance'], [/biograph|memoir|autobiograph/, 'Biography & memoir'], [/cook|recipe/, 'Cooking'], [/juvenile|children|young adult/, 'Kids & YA'], [/poetry|poems/, 'Poetry'], [/business|economics|management|entrepreneur|leadership|marketing/, 'Business'], [/self-help|personal development|success|habits/, 'Self-help'], [/science|health|medicine|psychology|biology|physics/, 'Science & health'], [/history/, 'History'], [/fiction|novel/, 'Fiction']];
+  for (const [re, g] of map) if (re.test(s)) return g;
+  return subjects.length ? 'Nonfiction' : 'Other';
+}
+async function getJSON(u) { const r = await fetch(u); if (!r.ok) throw new Error(r.status); return r.json(); }
+const OLF = 'key,title,author_name,cover_i,isbn,subject';
+const fromOL = (d, isbn) => ({ title: String(d.title || ''), author: String((d.author_name || [])[0] || ''), coverUrl: d.cover_i ? `https://covers.openlibrary.org/b/id/${Number(d.cover_i) | 0}-M.jpg` : '', olKey: /^\/works\/OL\d+W$/.test(d.key || '') ? d.key : '', isbn: isbn || String((d.isbn || [])[0] || ''), genre: guessGenre(d.subject || []), description: '' });
+async function googleLookup(q) {
+  try { const j = await getJSON('https://www.googleapis.com/books/v1/volumes?maxResults=1&q=' + encodeURIComponent(q)); const v = j.items?.[0]?.volumeInfo; if (!v) return null;
+    return { title: String(v.title || ''), author: String((v.authors || [])[0] || ''), coverUrl: safeImg(String(v.imageLinks?.thumbnail || '').replace(/^http:/, 'https:')), description: strip(v.description), genre: guessGenre(v.categories || []), isbn: '' }; } catch { return null; }
+}
+async function enrich(b) {
+  if (b.olKey && !b.description) { try { const w = await getJSON(`https://openlibrary.org${b.olKey}.json`); const d = typeof w.description === 'object' ? w.description?.value : w.description; if (d) b.description = strip(d); } catch { } }
+  if (!b.description || !b.coverUrl) { const g = await googleLookup(b.isbn ? 'isbn:' + b.isbn : `intitle:${b.title}${b.author ? ' inauthor:' + b.author : ''}`); if (g) { b.description ||= g.description; b.coverUrl ||= g.coverUrl; } }
+  return b;
+}
+async function byIsbn(isbn) {
+  try { const j = await getJSON(`https://openlibrary.org/search.json?isbn=${isbn}&fields=${OLF}&limit=1`); if (j.docs?.length) return enrich(fromOL(j.docs[0], isbn)); } catch { }
+  const g = await googleLookup('isbn:' + isbn); if (g) { g.isbn = isbn; return g; }
+  return null;
+}
+async function search(q) {
+  const j = await getJSON(`https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&fields=${OLF}&limit=8`);
+  return (j.docs || []).filter(d => d.title).map(d => fromOL(d));
+}
+function renderResults() {
+  $('#results').innerHTML = results.map((r, i) => `<div class="res">${cov(r, 1)}<div><h3>${esc(r.title)}</h3><p class="meta" style="margin:4px 0 8px">${esc(r.author || 'Author unknown')} · ${esc(r.genre)}</p>${r.description ? `<p class="note" style="margin:0 0 8px">${esc(r.description.slice(0, 220))}${r.description.length > 220 ? '…' : ''}</p>` : ''}<button data-add="${i}">Add to my shelf</button></div></div>`).join('');
+}
+async function addBook(r, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Adding…'; }
+  try {
+    const full = await enrich({ ...r });
+    await addDoc(collection(db, 'books'), { ownerId: me.uid, ownerName: myName, title: full.title.slice(0, 200), author: full.author.slice(0, 120), genre: GENRES.includes(full.genre) ? full.genre : 'Other', description: String(full.description || '').slice(0, 1500), coverUrl: safeImg(full.coverUrl), isbn: String(full.isbn || '').slice(0, 20), rating: 0, review: '', status: 'available', lentTo: '', lentToName: '', createdAt: serverTimestamp() });
+    if (btn) btn.textContent = 'Added ✓'; toast(`Added ${full.title}. Rate it under My shelf.`);
+  } catch { if (btn) { btn.disabled = false; btn.textContent = 'Add to my shelf'; } fail(); }
+}
+$('#searchForm').onsubmit = async e => {
+  e.preventDefault(); const q = $('#sq').value.trim(), st = $('#searchStatus'); if (!q) return; st.textContent = 'Searching…';
+  try { results = await search(q); st.textContent = results.length ? 'Pick yours:' : 'No matches. Try fewer words, or add it by hand.'; renderResults(); }
+  catch { st.textContent = 'Search isn’t responding right now. Try again in a moment.'; }
+};
+$('#manual').onsubmit = e => { e.preventDefault(); const title = $('#mt').value.trim(); if (!title) return; addBook({ title, author: $('#ma').value.trim(), genre: $('#mg').value, coverUrl: '', isbn: '', olKey: '', description: '' }); $('#mt').value = $('#ma').value = ''; };
+
+/* barcode scanning */
+const isbnOk = s => /^97[89]\d{10}$/.test(s);
+async function readBarcode(file) {
+  if ('BarcodeDetector' in window) {
+    try { const bd = new BarcodeDetector({ formats: ['ean_13'] }); const bm = await createImageBitmap(file); const found = await bd.detect(bm); const v = found.map(f => f.rawValue).find(isbnOk); if (v) return v; } catch { }
+  }
+  if (!window.ZXing) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js'; s.onload = ok; s.onerror = no; document.head.append(s); });
+  const url = URL.createObjectURL(file);
+  try { const hints = new Map([[window.ZXing.DecodeHintType.TRY_HARDER, true]]); const res = await new window.ZXing.BrowserMultiFormatReader(hints).decodeFromImageUrl(url); const v = String(res.getText()); return isbnOk(v) ? v : ''; }
+  catch { return ''; } finally { URL.revokeObjectURL(url); }
+}
+$('#scan').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return; const st = $('#scanStatus'); st.textContent = 'Reading the barcode…';
+  try {
+    const isbn = await readBarcode(f);
+    if (!isbn) { st.textContent = 'Couldn’t read a book barcode. Try closer and straight on, or search by title.'; return; }
+    st.textContent = `Found ISBN ${isbn}. Looking it up…`;
+    const b = await byIsbn(isbn);
+    if (!b) { st.textContent = `ISBN ${isbn} isn’t in the book databases. Search by title or add it by hand.`; return; }
+    results = [b]; renderResults(); st.textContent = 'Is this the one?';
+  } catch { st.textContent = 'Something went wrong reading that photo. Try again.'; }
+};
+
+/* find a book: keyword match over the shared shelf */
+const STOP = new Set('a an the and or for of to in on with about like me i my some something book books read want looking good great new by is that this it'.split(' '));
+$('#findForm').onsubmit = e => {
+  e.preventDefault(); const words = $('#fq').value.toLowerCase().split(/[^a-z0-9']+/).filter(w => w.length > 2 && !STOP.has(w)); const st = $('#findStatus');
+  if (!words.length) { st.textContent = 'Add a word or two about what you want.'; return; }
+  const score = b => { let s = 0; const f = (txt, w8) => { const t = txt.toLowerCase(); for (const w of words) if (t.includes(w)) s += w8; };
+    f(b.title, 4); f(b.author, 4); f(b.genre, 3); f(b.review, 2); f(b.description, 1); if (s) { s += b.rating * .3; if (b.status === 'available') s += .5; if (b.ownerId === me.uid) s -= 2; } return s; };
+  picks = books.map(b => [score(b), b]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0]).slice(0, 8).map(x => x[1]);
+  st.textContent = picks.length ? `${picks.length} ${picks.length === 1 ? 'match' : 'matches'} on the shelf:` : 'Nothing on the shelf matches yet. Try other words.';
+  $('#picks').innerHTML = picks.map((b, i) => `<div class="res">${cov(b, 1)}<div><h3>${esc(b.title)}</h3><p class="meta" style="margin:4px 0 6px">${esc(b.author || 'Author unknown')} · owned by <b>${esc(b.ownerId === me.uid ? 'you' : b.ownerName)}</b> ${stars(b.rating)} · <span class="tag ${b.status === 'lent' ? 'lent' : 'ok'}">${b.status === 'lent' ? 'Lent out' : 'Available'}</span></p>${b.description ? `<p class="note" style="margin:0 0 8px">${esc(b.description.slice(0, 200))}${b.description.length > 200 ? '…' : ''}</p>` : ''}${b.ownerId === me.uid ? '' : `<button class="ghost" data-pick="${i}">See it and ask to borrow</button>`}</div></div>`).join('');
+};
+route();

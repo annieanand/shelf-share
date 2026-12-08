@@ -1,0 +1,16 @@
+# Shelf Share
+
+A cozy book-lending library for the Berkeley community. People add books from their own shelves (by barcode photo or title search), browse everyone's shelves, ask to borrow, and rate the books they own. Only verified @berkeley.edu accounts can sign in.
+
+## How it fits together
+
+- **Website:** plain HTML, CSS and JavaScript in this repository. Netlify publishes it, and every change pushed here goes live by itself.
+- **Sign-in and database:** Firebase (Google sign-in limited to berkeley.edu, plus email links). `firestore.rules` is the server-side lock that keeps it to Berkeley accounts.
+- **Book covers and descriptions:** Open Library, with Google Books as a backup.
+
+## Files
+
+- `index.html`, `style.css`, `app.js`: the site
+- `config.js`: the Firebase project's web settings (not secret; the rules are what protect the data)
+- `firestore.rules`: paste into Firebase > Firestore Database > Rules
+- `netlify.toml`: tells Netlify there's no build step
