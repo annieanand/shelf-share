@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Shelf Share</title>
-<meta name="description" content="Borrow books from fellow Berkeley students. Add your shelf, browse your neighbors', and ask to borrow.">
+<meta name="description" content="Borrow books from the Berkeley community. Add your shelf, browse your neighbors', and ask to borrow.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght,SOFT@9..144,400..700,100&family=Nunito:wght@400;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
@@ -22,10 +22,10 @@
  <section id="v-signin" class="view">
   <div class="card signin">
    <h2>Welcome in</h2>
-   <p class="meta">Shelf Share is just for the Berkeley community. Sign in with your @berkeley.edu account.</p>
-   <button id="google">Sign in with Berkeley Google</button>
+   <p class="meta">Shelf Share is for the Berkeley community. Sign in with your @berkeley.edu account, or with an email a member invited.</p>
+   <button id="google">Sign in with Google</button>
    <p class="or">or get a sign-in link by email</p>
-   <form id="emailForm" class="row"><input type="email" id="email" placeholder="you@berkeley.edu" required aria-label="Berkeley email"><button class="ghost" type="submit">Email me a link</button></form>
+   <form id="emailForm" class="row"><input type="email" id="email" placeholder="you@berkeley.edu" required aria-label="Your email"><button class="ghost" type="submit">Email me a link</button></form>
    <div class="status" id="signinStatus" aria-live="polite"></div>
   </div>
  </section>
@@ -78,8 +78,14 @@
   <div class="sec"><h3>Out on loan</h3><div id="loans"></div></div>
   <div class="sec"><h3>Books you asked for</h3><div id="outgoing"></div></div>
   <div class="sec"><h3>Your books</h3><div id="mybooks"></div></div>
+  <div class="sec"><h3>Invite a friend</h3>
+   <p class="meta">Friends without a Berkeley email can join once a member invites them. They sign in with the exact email you enter here.</p>
+   <form id="inviteForm" class="row"><input type="email" id="inviteEmail" placeholder="friend@gmail.com" required aria-label="Friend's email"><button type="submit">Invite</button></form>
+   <div class="status" id="inviteStatus" aria-live="polite"></div>
+   <p class="note">Send them this link: <b id="siteLink"></b></p>
+   <div id="invites"></div></div>
  </section>
- <footer class="sec">Signed-in Berkeley users see every book and its owner. Borrow requests, notes and email addresses are seen only by the two people involved. Covers and descriptions come from Open Library and Google Books.</footer>
+ <footer class="sec">Signed-in members see every book and its owner. Invites you send are seen only by you. Borrow requests, notes and email addresses are seen only by the two people involved. Covers and descriptions come from Open Library and Google Books.</footer>
 </div></main>
 <div id="toast" role="status"></div>
 <script type="module" src="app.js"></script>

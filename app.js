@@ -8,6 +8,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const GENRES = ['Fiction', 'Mystery & thriller', 'Sci-fi & fantasy', 'Romance', 'Nonfiction', 'Biography & memoir', 'History', 'Business', 'Science & health', 'Self-help', 'Cooking', 'Kids & YA', 'Poetry', 'Other'];
 const COLORS = ['#6e7c36', '#9e3426', '#2f5a3a', '#7a4f8a', '#b7862a', '#3b3f33', '#a65d2e', '#41708a', '#7a2f4f', '#55651f', '#8a5a3e', '#2f5d50', '#9c3d54', '#5a5f4b'];
 const BERKELEY = /@([a-z0-9-]+\.)*berkeley\.edu$/i;
+const EMAIL = /^[^@\/\s]+@[^@\/\s]+\.[^@\/\s]+$/;
 const hash = s => { let h = 7; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
 const color = b => COLORS[GENRES.indexOf(b.genre)] || COLORS[hash(b.title) % COLORS.length];
 const ms = t => (t && t.toMillis ? t.toMillis() : Number(t) || 0);
@@ -32,7 +33,7 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 
 let coverOpts = [], coverFor = null;
-let me = null, myName = '', books = [], incoming = [], outgoing = [], sel = null, editing = null, ed = {}, results = [], picks = [];
+let me = null, myName = '', invites = [], books = [], incoming = [], outgoing = [], sel = null, editing = null, ed = {}, results = [], picks = [];
 let unsubs = [];
 
 /* views */
@@ -43,19 +44,19 @@ addEventListener('hashchange', route);
 
 /* sign in */
 $('#google').onclick = async () => {
-  const p = new GoogleAuthProvider(); p.setCustomParameters({ hd: 'berkeley.edu', prompt: 'select_account' });
+  const p = new GoogleAuthProvider(); p.setCustomParameters({ prompt: 'select_account' });
   try { await signInWithPopup(auth, p); } catch (e) { $('#signinStatus').textContent = e?.code === 'auth/popup-closed-by-user' ? '' : 'Google sign-in didn’t finish. Try again, or use the email link.'; }
 };
 $('#emailForm').onsubmit = async e => {
   e.preventDefault(); const email = $('#email').value.trim().toLowerCase(); const st = $('#signinStatus');
-  if (!BERKELEY.test(email)) { st.textContent = 'Please use your @berkeley.edu address.'; return; }
+  if (!EMAIL.test(email)) { st.textContent = 'Please check that email address.'; return; }
   try { await sendSignInLinkToEmail(auth, email, { url: location.origin + location.pathname, handleCodeInApp: true }); localStorage.setItem('ssEmail', email); st.textContent = `Check ${email} for a sign-in link. It may take a minute, and can land in spam.`; }
   catch (err) { st.textContent = 'That link didn’t send. Check the address and try again.'; }
 };
 if (isSignInWithEmailLink(auth, location.href)) {
   (async () => {
     let email = localStorage.getItem('ssEmail');
-    if (!email) { show('signin'); $('#signinStatus').textContent = 'Almost in: type the same Berkeley email you used, then press Enter.'; }
+    if (!email) { show('signin'); $('#signinStatus').textContent = 'Almost in: type the same email you used, then press Enter.'; }
     const finish = async em => { try { await signInWithEmailLink(auth, em, location.href); localStorage.removeItem('ssEmail'); history.replaceState(null, '', location.pathname + '#browse'); } catch { $('#signinStatus').textContent = 'That sign-in link has expired or was already used. Ask for a new one.'; } };
     if (email) finish(email);
     else $('#emailForm').onsubmit = e => { e.preventDefault(); finish($('#email').value.trim().toLowerCase()); };
@@ -64,9 +65,15 @@ if (isSignInWithEmailLink(auth, location.href)) {
 $('#signout').onclick = () => signOut(auth);
 
 onAuthStateChanged(auth, async u => {
-  unsubs.forEach(f => f()); unsubs = []; books = []; incoming = []; outgoing = [];
-  if (u && !(u.emailVerified && BERKELEY.test(u.email || ''))) {
-    await signOut(auth); me = null; route(); $('#signinStatus').textContent = 'Shelf Share is only for @berkeley.edu accounts. Sign in with your Berkeley account.'; $('#nav').hidden = true; return;
+  unsubs.forEach(f => f()); unsubs = []; books = []; incoming = []; outgoing = []; invites = [];
+  if (u) {
+    const em = String(u.email || '').toLowerCase();
+    let ok = u.emailVerified && BERKELEY.test(em);
+    if (!ok && u.emailVerified && em) { try { ok = (await getDoc(doc(db, 'invites', em))).exists(); } catch { ok = false; } }
+    if (!ok) {
+      await signOut(auth); me = null; route(); $('#nav').hidden = true;
+      $('#signinStatus').textContent = `${em || 'That account'} isn’t invited yet. Ask a Shelf Share member to invite this email, or sign in with your Berkeley account.`; return;
+    }
   }
   me = u; $('#nav').hidden = !u;
   if (!u) { myName = ''; route(); $('#stat').textContent = ''; return; }
@@ -89,6 +96,7 @@ function listen() {
   const rq = d => ({ id: d.id, ...d.data() });
   unsubs.push(onSnapshot(query(collection(db, 'requests'), where('ownerId', '==', me.uid)), s => { incoming = s.docs.map(rq); render(); }, () => { }));
   unsubs.push(onSnapshot(query(collection(db, 'requests'), where('requesterId', '==', me.uid)), s => { outgoing = s.docs.map(rq); render(); }, () => { }));
+  unsubs.push(onSnapshot(query(collection(db, 'invites'), where('invitedBy', '==', me.uid)), s => { invites = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => ms(b.createdAt) - ms(a.createdAt)); renderInvites(); }, () => { }));
 }
 const fail = () => toast('That didn’t save. Check your connection and try again.');
 
@@ -96,7 +104,7 @@ const fail = () => toast('That didn’t save. Check your connection and try agai
 function render() {
   const owners = new Set(books.map(b => b.ownerId)).size;
   $('#stat').innerHTML = `<b>${books.length}</b> books on <b>${owners}</b> ${owners === 1 ? 'shelf' : 'shelves'}`;
-  renderShelf(); renderDetail(); renderMine();
+  renderShelf(); renderDetail(); renderMine(); renderInvites();
 }
 function renderShelf() {
   const q = $('#q').value.trim().toLowerCase(), g = $('#genre').value, av = $('#avail').checked;
@@ -115,7 +123,7 @@ function renderDetail() {
   let act = '';
   if (mine) act = `<p class="note">This one is on your shelf. Rate it or change it under <a href="#mine">My shelf</a>.</p>`;
   else if (pend) act = `<p>You asked on ${esc(day(pend.createdAt))}. Waiting to hear from ${esc(b.ownerName)}.</p><button class="ghost" data-cancel="${esc(pend.id)}">Cancel request</button>`;
-  else act = `${b.status === 'lent' ? '<p class="note">It’s out on loan right now. You can still ask to be next.</p>' : ''}<label for="bnote">Note to ${esc(b.ownerName)} (optional)</label><textarea id="bnote" maxlength="500" placeholder="When you could pick it up"></textarea><p class="note">${esc(b.ownerName)} will see your name and Berkeley email.</p><div class="row"><button id="borrow">Ask to borrow</button></div>`;
+  else act = `${b.status === 'lent' ? '<p class="note">It’s out on loan right now. You can still ask to be next.</p>' : ''}<label for="bnote">Note to ${esc(b.ownerName)} (optional)</label><textarea id="bnote" maxlength="500" placeholder="When you could pick it up"></textarea><p class="note">${esc(b.ownerName)} will see your name and email.</p><div class="row"><button id="borrow">Ask to borrow</button></div>`;
   d.innerHTML = `<div class="detail"><div class="card"><div class="bookhead">${cov(b)}<div><span class="tag ${b.status === 'lent' ? 'lent' : 'ok'}">${b.status === 'lent' ? 'Lent out' : 'Available'}</span><h2 style="margin-top:10px">${esc(b.title)}</h2><p class="meta">${esc(b.author || 'Author unknown')} · ${esc(b.genre)}</p><p style="margin:0">Owned by <b>${esc(who)}</b></p></div></div>${b.description ? `<p class="desc">${esc(b.description)}</p>` : ''}${b.rating || b.review ? `<div class="take"><b>${esc(mine ? 'Your' : b.ownerName + '’s')} take</b> ${stars(b.rating)}${b.review ? `<div class="quote">“${esc(b.review)}”</div>` : ''}</div>` : ''}</div><div class="card">${act}</div></div>`;
   if (keep && $('#bnote')) $('#bnote').value = keep;
 }
@@ -148,12 +156,29 @@ function editorHTML(b) {
 /* browse + borrow */
 $('#q').oninput = renderShelf; $('#genre').onchange = renderShelf; $('#avail').onchange = renderShelf;
 $('#case').onclick = e => { const s = e.target.closest('.sp'); if (!s) return; sel = s.dataset.id; renderShelf(); renderDetail(); $('#detail').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth', block: 'nearest' }); };
+/* invites */
+function renderInvites() {
+  const el = $('#invites'); if (!el || !me) return;
+  $('#siteLink').textContent = location.origin + location.pathname;
+  el.innerHTML = invites.length ? invites.map(i => `<div class="item"><div class="t"><b>${esc(i.email)}</b><div>Invited ${esc(day(i.createdAt))}</div></div><button class="ghost" data-uninvite="${esc(i.id)}">Remove</button></div>`).join('') : '<p class="note">You haven’t invited anyone yet.</p>';
+}
+$('#inviteForm').onsubmit = async e => {
+  e.preventDefault(); const st = $('#inviteStatus'); const email = $('#inviteEmail').value.trim().toLowerCase();
+  if (!EMAIL.test(email)) { st.textContent = 'Please check that email address.'; return; }
+  if (BERKELEY.test(email)) { st.textContent = 'Berkeley emails can already sign in. Just send them the link below.'; return; }
+  try {
+    await setDoc(doc(db, 'invites', email), { email, invitedBy: me.uid, invitedByName: myName, createdAt: serverTimestamp() });
+    $('#inviteEmail').value = ''; st.textContent = `Invited ${email}. Send them the link below and have them sign in with that exact email.`;
+  } catch { st.textContent = 'That invite didn’t save. They may already be invited, or check your connection.'; }
+};
+
 document.addEventListener('click', async e => {
   const t = e.target.closest('button'); if (!t || !me) return; const ds = t.dataset;
   if (t.id === 'borrow') {
     const b = books.find(x => x.id === sel); if (!b) return; t.disabled = true;
     try { await addDoc(collection(db, 'requests'), { bookId: b.id, bookTitle: b.title, ownerId: b.ownerId, ownerName: b.ownerName, ownerEmail: '', requesterId: me.uid, requesterName: myName, requesterEmail: me.email, note: ($('#bnote')?.value || '').trim().slice(0, 500), status: 'pending', reply: '', createdAt: serverTimestamp(), updatedAt: serverTimestamp() }); toast('Asked! You’ll see the answer under My shelf.'); }
     catch { fail(); t.disabled = false; }
+  } else if (ds.uninvite) { deleteDoc(doc(db, 'invites', ds.uninvite)).then(() => toast('Invite removed.')).catch(fail);
   } else if (ds.cancel) { deleteDoc(doc(db, 'requests', ds.cancel)).catch(fail); }
   else if (ds.approve || ds.decline) {
     const id = ds.approve || ds.decline, r = incoming.find(x => x.id === id); if (!r) return;
