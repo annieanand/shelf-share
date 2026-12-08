@@ -13,8 +13,10 @@ const color = b => COLORS[GENRES.indexOf(b.genre)] || COLORS[hash(b.title) % COL
 const ms = t => (t && t.toMillis ? t.toMillis() : Number(t) || 0);
 const day = t => ms(t) ? new Date(ms(t)).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
 const safeImg = u => (typeof u === 'string' && /^https:\/\/(covers\.openlibrary\.org|books\.google\.com|books\.googleusercontent\.com)\//.test(u)) ? u : '';
+const safePhoto = u => (typeof u === 'string' && u.length < 150000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(u)) ? u : '';
+const coverSrc = b => safePhoto(b.coverPhoto) || safeImg(b.coverUrl);
 const stars = n => n ? `<span class="stars" aria-label="${n} out of 5 stars">${'★'.repeat(n)}${'☆'.repeat(5 - n)}</span>` : '';
-const cov = (b, sm) => safeImg(b.coverUrl) ? `<img class="cov${sm ? ' sm' : ''}" src="${esc(b.coverUrl)}" alt="Cover of ${esc(b.title)}" loading="lazy">` : `<div class="cov gen${sm ? ' sm' : ''}" style="--c:${color(b)}" aria-hidden="true"><b>${esc(b.title)}</b><span>${esc(b.author)}</span></div>`;
+const cov = (b, sm) => coverSrc(b) ? `<img class="cov${sm ? ' sm' : ''}" src="${esc(coverSrc(b))}" alt="Cover of ${esc(b.title)}" loading="lazy">` : `<div class="cov gen${sm ? ' sm' : ''}" style="--c:${color(b)}" aria-hidden="true"><b>${esc(b.title)}</b><span>${esc(b.author)}</span></div>`;
 function toast(t) { const el = $('#toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => el.style.display = 'none', 4200); }
 const opt = GENRES.map(g => `<option>${esc(g)}</option>`).join('');
 $('#genre').insertAdjacentHTML('beforeend', opt); $('#mg').innerHTML = opt; $('#mg').value = 'Fiction';
@@ -78,7 +80,7 @@ $('#nameForm').onsubmit = async e => {
 
 /* data */
 function clean(b, id) {
-  return { id, ownerId: String(b.ownerId || ''), ownerName: String(b.ownerName || 'A neighbor').slice(0, 40), title: String(b.title || 'Untitled').slice(0, 200), author: String(b.author || '').slice(0, 120), genre: GENRES.includes(b.genre) ? b.genre : 'Other', description: String(b.description || '').slice(0, 1500), coverUrl: safeImg(b.coverUrl), isbn: String(b.isbn || '').slice(0, 20), rating: Math.max(0, Math.min(5, Number(b.rating) | 0)), review: String(b.review || '').slice(0, 600), status: b.status === 'lent' ? 'lent' : 'available', lentToName: String(b.lentToName || '').slice(0, 40), createdAt: b.createdAt };
+  return { id, ownerId: String(b.ownerId || ''), ownerName: String(b.ownerName || 'A neighbor').slice(0, 40), title: String(b.title || 'Untitled').slice(0, 200), author: String(b.author || '').slice(0, 120), genre: GENRES.includes(b.genre) ? b.genre : 'Other', description: String(b.description || '').slice(0, 1500), coverUrl: safeImg(b.coverUrl), coverPhoto: safePhoto(b.coverPhoto), subjects: Array.isArray(b.subjects) ? b.subjects.slice(0, 30).map(x => String(x).toLowerCase().slice(0, 60)) : [], isbn: String(b.isbn || '').slice(0, 20), rating: Math.max(0, Math.min(5, Number(b.rating) | 0)), review: String(b.review || '').slice(0, 600), status: b.status === 'lent' ? 'lent' : 'available', lentToName: String(b.lentToName || '').slice(0, 40), createdAt: b.createdAt };
 }
 function listen() {
   const t = setTimeout(() => { if (!listen.ok) { const b = $('#banner'); b.hidden = false; b.textContent = 'Can’t reach the shelf yet. Check your connection.'; } }, 10000);
@@ -127,12 +129,14 @@ function renderMine() {
   const lab = { pending: 'Waiting', approved: 'Yes, it’s yours to borrow', declined: 'Not this time' };
   $('#outgoing').innerHTML = out.length ? out.map(r => `<div class="item"><div class="t"><b>${esc(r.bookTitle)}</b><div>From ${esc(r.ownerName)} · <span class="tag ${r.status === 'approved' ? 'ok' : r.status === 'declined' ? 'lent' : ''}">${esc(lab[r.status] || r.status)}</span></div>${r.reply ? `<div class="quote">${esc(r.ownerName)}: “${esc(r.reply)}”</div>` : ''}${r.status === 'approved' && r.ownerEmail ? `<div class="note">Reach ${esc(r.ownerName)} at ${esc(r.ownerEmail)}</div>` : ''}</div>${r.status === 'pending' ? `<button class="ghost" data-cancel="${esc(r.id)}">Cancel</button>` : ''}</div>`).join('') : none('You haven’t asked for anything yet.');
   const mb = books.filter(b => b.ownerId === me.uid);
-  $('#mybooks').innerHTML = mb.length ? mb.map(b => `<div class="item"><div class="lead">${cov(b, 1)}<div class="t"><b>${esc(b.title)}</b><div>${esc(b.author || 'Author unknown')} · ${esc(b.genre)} · <span class="tag ${b.status === 'lent' ? 'lent' : 'ok'}">${b.status === 'lent' ? 'Lent to ' + esc(b.lentToName) : 'On your shelf'}</span></div>${stars(b.rating)}</div></div><div class="row" style="margin:0">${editing === b.id ? '' : `<button class="ghost" data-edit="${esc(b.id)}">Rate &amp; review</button>`}<button class="warn" data-remove="${esc(b.id)}">Remove</button></div>${editing === b.id ? editorHTML(b) : ''}</div>`).join('') : none('No books yet. <a href="#add">Add your first.</a>');
+  $('#mybooks').innerHTML = mb.length ? mb.map(b => `<div class="item"><div class="lead">${cov(b, 1)}<div class="t"><b>${esc(b.title)}</b><div>${esc(b.author || 'Author unknown')} · ${esc(b.genre)} · <span class="tag ${b.status === 'lent' ? 'lent' : 'ok'}">${b.status === 'lent' ? 'Lent to ' + esc(b.lentToName) : 'On your shelf'}</span></div>${stars(b.rating)}</div></div><div class="row" style="margin:0">${editing === b.id ? '' : `<button class="ghost" data-edit="${esc(b.id)}">Edit, rate &amp; cover</button>`}<button class="warn" data-remove="${esc(b.id)}">Remove</button></div>${editing === b.id ? editorHTML(b) : ''}</div>`).join('') : none('No books yet. <a href="#add">Add your first.</a>');
   document.querySelectorAll('[data-reply]').forEach(x => { if (kept[x.dataset.reply]) x.value = kept[x.dataset.reply]; });
 }
 function editorHTML(b) {
   const v = { ...b, ...ed };
-  return `<div class="editor card"><label>Your rating</label><div class="starpick" role="group" aria-label="Your rating">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-star="${n}" aria-label="${n} star${n > 1 ? 's' : ''}" aria-pressed="${v.rating === n}">${n <= v.rating ? '★' : '☆'}</button>`).join('')}</div>
+  const photo = 'coverPhoto' in ed ? ed.coverPhoto : b.coverPhoto;
+  return `<div class="editor card"><label>Cover</label><div class="lead">${cov({ ...b, coverPhoto: photo }, 1)}<div class="row" style="margin:0"><label class="ghostbtn">${photo ? 'Change photo' : 'Use my own photo'}<input type="file" accept="image/*" data-cover style="position:absolute;opacity:0;width:1px;height:1px"></label>${photo ? '<button type="button" class="ghost" id="edNoPhoto">Remove my photo</button>' : ''}</div></div><p class="note" id="edCoverNote">Snap the front of the book. It’s shrunk to a small picture before saving.</p>
+  <label>Your rating</label><div class="starpick" role="group" aria-label="Your rating">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-star="${n}" aria-label="${n} star${n > 1 ? 's' : ''}" aria-pressed="${v.rating === n}">${n <= v.rating ? '★' : '☆'}</button>`).join('')}</div>
   <label for="edRev">Your take (what neighbors should know)</label><textarea id="edRev" data-ed="review" maxlength="600">${esc(v.review)}</textarea>
   <label for="edGenre">Genre</label><select id="edGenre" data-ed="genre">${GENRES.map(g => `<option${g === v.genre ? ' selected' : ''}>${esc(g)}</option>`).join('')}</select>
   <label for="edDesc">Description</label><textarea id="edDesc" data-ed="description" maxlength="1500">${esc(v.description)}</textarea>
@@ -165,15 +169,28 @@ document.addEventListener('click', async e => {
     deleteDoc(doc(db, 'books', ds.remove)).catch(fail);
   } else if (ds.edit) { editing = ds.edit; ed = {}; renderMine(); }
   else if (ds.star) { const b = books.find(x => x.id === editing); const n = +ds.star; ed.rating = ({ ...b, ...ed }.rating === n) ? 0 : n; renderMine(); }
+  else if (t.id === 'edNoPhoto') { ed.coverPhoto = ''; renderMine(); }
   else if (t.id === 'edCancel') { editing = null; ed = {}; renderMine(); }
   else if (t.id === 'edSave') {
-    const id = editing, ch = {}; for (const k of ['rating', 'review', 'genre', 'description']) if (k in ed) ch[k] = typeof ed[k] === 'string' ? ed[k].trim() : ed[k];
+    const id = editing, ch = {}; for (const k of ['rating', 'review', 'genre', 'description', 'coverPhoto']) if (k in ed) ch[k] = typeof ed[k] === 'string' ? ed[k].trim() : ed[k];
     editing = null; ed = {}; renderMine(); if (Object.keys(ch).length) updateDoc(doc(db, 'books', id), ch).then(() => toast('Saved.')).catch(fail);
   } else if (ds.add != null) { const r = results[+ds.add]; if (r) addBook(r, t); }
   else if (ds.pick != null) { const b = picks[+ds.pick]; if (!b) return; sel = b.id; location.hash = '#browse'; setTimeout(() => { render(); $('#detail').scrollIntoView({ block: 'start' }); }, 30); }
 });
 $('#mybooks').addEventListener('input', e => { const k = e.target.dataset?.ed; if (k) ed[k] = e.target.value; });
-$('#mybooks').addEventListener('change', e => { const k = e.target.dataset?.ed; if (k) ed[k] = e.target.value; });
+$('#mybooks').addEventListener('change', async e => {
+  const k = e.target.dataset?.ed; if (k) { ed[k] = e.target.value; return; }
+  if (e.target.matches('[data-cover]')) { const f = e.target.files[0]; if (!f) return; const note = $('#edCoverNote'); if (note) note.textContent = 'Shrinking your photo…';
+    try { ed.coverPhoto = await shrinkCover(f); renderMine(); } catch { if (note) note.textContent = 'That photo didn’t work. Try another one.'; } }
+});
+/* free covers: shrink to a small JPEG in the browser and store it with the book (no paid file storage) */
+async function shrinkCover(file) {
+  const bm = await createImageBitmap(file); const W = 240, H = 360; const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const r = Math.max(W / bm.width, H / bm.height), w = bm.width * r, h = bm.height * r; const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, W, H); x.drawImage(bm, (W - w) / 2, (H - h) / 2, w, h);
+  for (const q of [0.78, 0.65, 0.5]) { const d = c.toDataURL('image/jpeg', q); if (d.length < 140000) return d; }
+  throw new Error('too big');
+}
 
 /* covers + descriptions from Open Library, with Google Books as a fallback */
 const strip = s => { const t = new DOMParser().parseFromString(String(s || ''), 'text/html').body.textContent || ''; return t.split(/\n-{3,}/)[0].replace(/\[(.*?)\]\(.*?\)/g, '$1').trim().slice(0, 1500); };
@@ -185,14 +202,14 @@ function guessGenre(subjects) {
 }
 async function getJSON(u) { const r = await fetch(u); if (!r.ok) throw new Error(r.status); return r.json(); }
 const OLF = 'key,title,author_name,cover_i,isbn,subject';
-const fromOL = (d, isbn) => ({ title: String(d.title || ''), author: String((d.author_name || [])[0] || ''), coverUrl: d.cover_i ? `https://covers.openlibrary.org/b/id/${Number(d.cover_i) | 0}-M.jpg` : '', olKey: /^\/works\/OL\d+W$/.test(d.key || '') ? d.key : '', isbn: isbn || String((d.isbn || [])[0] || ''), genre: guessGenre(d.subject || []), description: '' });
+const fromOL = (d, isbn) => ({ title: String(d.title || ''), author: String((d.author_name || [])[0] || ''), coverUrl: d.cover_i ? `https://covers.openlibrary.org/b/id/${Number(d.cover_i) | 0}-M.jpg` : '', olKey: /^\/works\/OL\d+W$/.test(d.key || '') ? d.key : '', isbn: isbn || String((d.isbn || [])[0] || ''), genre: guessGenre(d.subject || []), subjects: (d.subject || []).slice(0, 30).map(x => String(x).toLowerCase().slice(0, 60)), description: '' });
 async function googleLookup(q) {
   try { const j = await getJSON('https://www.googleapis.com/books/v1/volumes?maxResults=1&q=' + encodeURIComponent(q)); const v = j.items?.[0]?.volumeInfo; if (!v) return null;
-    return { title: String(v.title || ''), author: String((v.authors || [])[0] || ''), coverUrl: safeImg(String(v.imageLinks?.thumbnail || '').replace(/^http:/, 'https:')), description: strip(v.description), genre: guessGenre(v.categories || []), isbn: '' }; } catch { return null; }
+    return { title: String(v.title || ''), author: String((v.authors || [])[0] || ''), coverUrl: safeImg(String(v.imageLinks?.thumbnail || '').replace(/^http:/, 'https:')), description: strip(v.description), genre: guessGenre(v.categories || []), subjects: (v.categories || []).slice(0, 10).map(x => String(x).toLowerCase().slice(0, 60)), isbn: '' }; } catch { return null; }
 }
 async function enrich(b) {
   if (b.olKey && !b.description) { try { const w = await getJSON(`https://openlibrary.org${b.olKey}.json`); const d = typeof w.description === 'object' ? w.description?.value : w.description; if (d) b.description = strip(d); } catch { } }
-  if (!b.description || !b.coverUrl) { const g = await googleLookup(b.isbn ? 'isbn:' + b.isbn : `intitle:${b.title}${b.author ? ' inauthor:' + b.author : ''}`); if (g) { b.description ||= g.description; b.coverUrl ||= g.coverUrl; } }
+  if (!b.description || !b.coverUrl) { const g = await googleLookup(b.isbn ? 'isbn:' + b.isbn : `intitle:${b.title}${b.author ? ' inauthor:' + b.author : ''}`); if (g) { b.description ||= g.description; b.coverUrl ||= g.coverUrl; if (!b.subjects?.length) b.subjects = g.subjects; } }
   return b;
 }
 async function byIsbn(isbn) {
@@ -211,7 +228,7 @@ async function addBook(r, btn) {
   if (btn) { btn.disabled = true; btn.textContent = 'Adding…'; }
   try {
     const full = await enrich({ ...r });
-    await addDoc(collection(db, 'books'), { ownerId: me.uid, ownerName: myName, title: full.title.slice(0, 200), author: full.author.slice(0, 120), genre: GENRES.includes(full.genre) ? full.genre : 'Other', description: String(full.description || '').slice(0, 1500), coverUrl: safeImg(full.coverUrl), isbn: String(full.isbn || '').slice(0, 20), rating: 0, review: '', status: 'available', lentTo: '', lentToName: '', createdAt: serverTimestamp() });
+    await addDoc(collection(db, 'books'), { ownerId: me.uid, ownerName: myName, title: full.title.slice(0, 200), author: full.author.slice(0, 120), genre: GENRES.includes(full.genre) ? full.genre : 'Other', description: String(full.description || '').slice(0, 1500), coverUrl: safeImg(full.coverUrl), coverPhoto: '', subjects: (full.subjects || []).slice(0, 30).map(x => String(x).toLowerCase().slice(0, 60)), isbn: String(full.isbn || '').slice(0, 20), rating: 0, review: '', status: 'available', lentTo: '', lentToName: '', createdAt: serverTimestamp() });
     if (btn) btn.textContent = 'Added ✓'; toast(`Added ${full.title}. Rate it under My shelf.`);
   } catch { if (btn) { btn.disabled = false; btn.textContent = 'Add to my shelf'; } fail(); }
 }
@@ -245,15 +262,63 @@ $('#scan').onchange = async e => {
   } catch { st.textContent = 'Something went wrong reading that photo. Try again.'; }
 };
 
-/* find a book: keyword match over the shared shelf */
-const STOP = new Set('a an the and or for of to in on with about like me i my some something book books read want looking good great new by is that this it'.split(' '));
+/* find a book: free mood + theme matching over the shared shelf (no AI) */
+const STOP = new Set('a an the and or for of to in on with about like me i my some something book books read reads want looking good great new by is that this it im i\'m need any one get give recommend recommendation please kind type sort really very bit little'.split(' '));
+const MOODS = [
+  [['cozy', 'cosy', 'comfort', 'comforting', 'warm', 'wholesome', 'heartwarming', 'gentle', 'rainy', 'rain', 'winter', 'snowy', 'feel-good', 'feelgood', 'soothing'], ['cozy', 'comfort', 'friendship', 'small town', 'village', 'cottage', 'found family', 'humor', 'domestic', 'heartwarming', 'tea', 'bookshop', 'bakery', 'love stories', 'cats'], ['Fiction', 'Romance']],
+  [['page-turner', 'pageturner', 'gripping', 'suspense', 'suspenseful', 'thrilling', 'twisty', 'twist', 'twists', 'unputdownable', 'binge', 'addictive', 'fast', 'fast-paced'], ['thriller', 'suspense', 'mystery', 'crime', 'detective', 'psychological', 'murder'], ['Mystery & thriller']],
+  [['flight', 'plane', 'airport', 'beach', 'vacation', 'holiday', 'trip', 'pool', 'summer'], ['thriller', 'suspense', 'mystery', 'romance', 'humor', 'adventure', 'summer', 'beach'], ['Mystery & thriller', 'Romance'], 'easy to get lost in'],
+  [['scary', 'spooky', 'creepy', 'horror', 'haunted', 'halloween', 'dark', 'eerie'], ['horror', 'ghost', 'ghosts', 'supernatural', 'gothic', 'haunted houses', 'vampires', 'witches', 'occult'], []],
+  [['funny', 'hilarious', 'light', 'lighthearted', 'fun', 'laugh', 'humor', 'humour', 'witty', 'silly'], ['humor', 'humorous', 'comedy', 'satire', 'wit and humor', 'comic'], []],
+  [['sad', 'cry', 'tearjerker', 'emotional', 'moving', 'heartbreaking', 'grief', 'devastating'], ['grief', 'loss', 'death', 'tragedy', 'family', 'mothers and daughters', 'illness', 'emotional'], []],
+  [['romantic', 'romance', 'love', 'swoon', 'swoony', 'rom-com', 'romcom', 'spicy', 'date'], ['romance', 'love', 'love stories', 'relationships', 'man-woman relationships', 'dating'], ['Romance']],
+  [['adventure', 'epic', 'quest', 'journey', 'escapist', 'escape', 'escapism'], ['adventure', 'quest', 'voyages', 'exploration', 'fantasy', 'epic'], ['Sci-fi & fantasy']],
+  [['magic', 'magical', 'dragons', 'fae', 'fairy', 'wizard', 'fantasy', 'myth', 'mythology', 'romantasy'], ['fantasy', 'magic', 'dragons', 'wizards', 'mythology', 'fairy tales', 'witches'], ['Sci-fi & fantasy']],
+  [['space', 'future', 'futuristic', 'scifi', 'sci-fi', 'robots', 'aliens', 'dystopian', 'dystopia', 'ai'], ['science fiction', 'space', 'robots', 'artificial intelligence', 'dystopia', 'dystopias', 'time travel', 'extraterrestrial', 'life on other planets'], ['Sci-fi & fantasy']],
+  [['inspiring', 'inspirational', 'motivating', 'motivational', 'uplifting', 'hopeful', 'growth', 'productivity', 'habits'], ['self-help', 'success', 'motivation', 'inspiration', 'personal development', 'leadership', 'habits', 'memoir'], ['Self-help', 'Biography & memoir']],
+  [['smart', 'thought-provoking', 'thoughtful', 'ideas', 'deep', 'philosophical', 'big', 'learn', 'learning', 'curious'], ['philosophy', 'science', 'psychology', 'economics', 'ethics', 'society', 'history', 'sociology'], ['Nonfiction', 'Science & health', 'History']],
+  [['true', 'real', 'nonfiction', 'non-fiction', 'factual'], [], ['Nonfiction', 'Biography & memoir', 'History', 'Science & health', 'Business']],
+  [['classic', 'classics', 'timeless', 'literary', 'literature'], ['classic', 'classics', 'classic literature', 'literature', 'literary fiction'], ['Fiction']],
+  [['kids', 'kid', 'children', 'child', 'teen', 'teens', 'ya', 'young', 'picture'], ['juvenile', 'children', 'young adult', 'picture books'], ['Kids & YA']],
+  [['food', 'cook', 'cooking', 'recipes', 'recipe', 'baking', 'bake', 'chef', 'eat', 'eating'], ['cooking', 'recipes', 'food', 'baking', 'cookbooks'], ['Cooking']],
+  [['career', 'work', 'business', 'startup', 'startups', 'mba', 'money', 'leadership', 'management', 'founder', 'tech'], ['business', 'management', 'entrepreneurship', 'leadership', 'economics', 'finance', 'success in business'], ['Business']],
+  [['health', 'wellness', 'body', 'brain', 'mind', 'fitness', 'sleep', 'nutrition', 'medicine'], ['health', 'medicine', 'psychology', 'neuroscience', 'nutrition', 'physical fitness'], ['Science & health']],
+  [['history', 'historical', 'war', 'wwii', 'ww2', 'ancient', 'past', 'period'], ['history', 'historical fiction', 'war', 'world war, 1939-1945', 'ancient'], ['History']],
+  [['poems', 'poem', 'poetry', 'verse'], ['poetry', 'poems'], ['Poetry']],
+  [['memoir', 'memoirs', 'biography', 'life', 'story', 'stories'], ['biography', 'memoir', 'autobiography'], ['Biography & memoir']],
+  [['california', 'berkeley', 'bay', 'francisco', 'oakland', 'west'], ['california', 'san francisco', 'berkeley', 'oakland'], []],
+];
+const norm = w => w.replace(/'s$/, '').replace(/(ies)$/, 'y').replace(/([^s])s$/, '$1');
+const hasWord = (txt, w) => { const t = ' ' + txt.toLowerCase().replace(/[^a-z0-9'&-]+/g, ' ') + ' '; return t.includes(' ' + w + ' ') || (w.length > 4 && t.includes(' ' + norm(w))); };
 $('#findForm').onsubmit = e => {
-  e.preventDefault(); const words = $('#fq').value.toLowerCase().split(/[^a-z0-9']+/).filter(w => w.length > 2 && !STOP.has(w)); const st = $('#findStatus');
-  if (!words.length) { st.textContent = 'Add a word or two about what you want.'; return; }
-  const score = b => { let s = 0; const f = (txt, w8) => { const t = txt.toLowerCase(); for (const w of words) if (t.includes(w)) s += w8; };
-    f(b.title, 4); f(b.author, 4); f(b.genre, 3); f(b.review, 2); f(b.description, 1); if (s) { s += b.rating * .3; if (b.status === 'available') s += .5; if (b.ownerId === me.uid) s -= 2; } return s; };
-  picks = books.map(b => [score(b), b]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0]).slice(0, 8).map(x => x[1]);
-  st.textContent = picks.length ? `${picks.length} ${picks.length === 1 ? 'match' : 'matches'} on the shelf:` : 'Nothing on the shelf matches yet. Try other words.';
-  $('#picks').innerHTML = picks.map((b, i) => `<div class="res">${cov(b, 1)}<div><h3>${esc(b.title)}</h3><p class="meta" style="margin:4px 0 6px">${esc(b.author || 'Author unknown')} · owned by <b>${esc(b.ownerId === me.uid ? 'you' : b.ownerName)}</b> ${stars(b.rating)} · <span class="tag ${b.status === 'lent' ? 'lent' : 'ok'}">${b.status === 'lent' ? 'Lent out' : 'Available'}</span></p>${b.description ? `<p class="note" style="margin:0 0 8px">${esc(b.description.slice(0, 200))}${b.description.length > 200 ? '…' : ''}</p>` : ''}${b.ownerId === me.uid ? '' : `<button class="ghost" data-pick="${i}">See it and ask to borrow</button>`}</div></div>`).join('');
+  e.preventDefault(); const st = $('#findStatus');
+  const words = $('#fq').value.toLowerCase().split(/[^a-z0-9'-]+/).filter(w => w.length > 1 && !STOP.has(w));
+  if (!words.length) { st.textContent = 'Add a word or two about what you’re in the mood for.'; return; }
+  const moods = MOODS.filter(([trig]) => words.some(w => trig.includes(w) || trig.includes(norm(w))));
+  const moodWords = new Set(moods.flatMap(([trig]) => trig));
+  const plain = words.filter(w => !moodWords.has(w) && !moodWords.has(norm(w)));
+  const score = b => {
+    let s = 0; const why = new Set(); const subj = (b.subjects || []).join(' | ');
+    for (const w of plain) {
+      if (hasWord(b.title, w) || hasWord(b.author, w)) { s += 5; why.add(w); }
+      else if (hasWord(b.genre, w) || hasWord(subj, w)) { s += 3; why.add(w); }
+      else if (hasWord(b.review, w)) { s += 2; why.add(w); }
+      else if (hasWord(b.description, w)) { s += 1; why.add(w); }
+    }
+    for (const [trig, terms, genres, nice] of moods) {
+      const label = nice || trig.find(t => words.includes(t)) || trig[0]; let hit = 0;
+      if (genres.includes(b.genre)) hit += 2;
+      for (const t of terms) { if (subj.includes(t)) { hit += 2; break; } }
+      for (const t of terms) { if (hasWord(b.review, t)) { hit += 1.5; break; } }
+      for (const t of terms) { if (hasWord(b.description, t)) { hit += 1; break; } }
+      if (hit) { s += hit; why.add(label); }
+    }
+    if (s) { s += b.rating * .4; if (b.status === 'available') s += .6; }
+    return [s, [...why]];
+  };
+  const scored = books.filter(b => b.ownerId !== me.uid).map(b => [b, ...score(b)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  picks = scored.map(x => x[0]);
+  st.textContent = picks.length ? `${picks.length} ${picks.length === 1 ? 'book' : 'books'} on neighbors’ shelves could fit:` : 'Nothing on neighbors’ shelves fits yet. Try different words, like a genre or a mood.';
+  $('#picks').innerHTML = scored.map(([b, , why], i) => `<div class="res">${cov(b, 1)}<div><h3>${esc(b.title)}</h3><p class="meta" style="margin:4px 0 6px">${esc(b.author || 'Author unknown')} · owned by <b>${esc(b.ownerName)}</b> ${stars(b.rating)} · <span class="tag ${b.status === 'lent' ? 'lent' : 'ok'}">${b.status === 'lent' ? 'Lent out' : 'Available'}</span></p><p class="why">Matches: ${esc(why.join(', '))}</p>${b.review ? `<p class="quote" style="margin:0 0 8px">${esc(b.ownerName)}: “${esc(b.review.slice(0, 160))}${b.review.length > 160 ? '…' : ''}”</p>` : b.description ? `<p class="note" style="margin:0 0 8px">${esc(b.description.slice(0, 200))}${b.description.length > 200 ? '…' : ''}</p>` : ''}<button class="ghost" data-pick="${i}">See it and ask to borrow</button></div></div>`).join('');
 };
 route();

@@ -11,11 +11,17 @@ service cloud.firestore {
       allow read: if berkeley();
       allow write: if berkeley() && request.auth.uid == uid;
     }
+    // Owner cover photos are small JPEGs stored right on the book (keeps it on the free plan).
+    function okCover(d) {
+      return !('coverPhoto' in d) || (d.coverPhoto is string && d.coverPhoto.size() < 150000);
+    }
     match /books/{id} {
       allow read: if berkeley();
-      allow create: if berkeley() && request.resource.data.ownerId == request.auth.uid;
+      allow create: if berkeley() && request.resource.data.ownerId == request.auth.uid
+                    && okCover(request.resource.data);
       allow update: if berkeley() && resource.data.ownerId == request.auth.uid
-                    && request.resource.data.ownerId == request.auth.uid;
+                    && request.resource.data.ownerId == request.auth.uid
+                    && okCover(request.resource.data);
       allow delete: if berkeley() && resource.data.ownerId == request.auth.uid;
     }
     match /requests/{id} {
