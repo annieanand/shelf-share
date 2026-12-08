@@ -47,8 +47,11 @@
  <section class="view" id="v-add">
   <div class="cols">
    <div>
-    <h2>Scan a barcode</h2><p class="meta">Take a photo of the barcode on the back of the book. The cover and description fill in automatically.</p>
-    <label class="drop"><input type="file" id="scan" accept="image/*" capture="environment"><span><b>Take or choose a photo of the barcode</b><br><span class="note">Fill the frame with the barcode, in good light</span></span></label>
+    <h2>Scan a barcode</h2><p class="meta">Point your camera at the barcode on the back of the book. The cover and description fill in automatically.</p>
+    <button type="button" id="liveScan">Scan with camera</button>
+    <div id="scanBox" class="scanbox" hidden><video id="scanVideo" playsinline muted autoplay></video><div class="aim" aria-hidden="true"></div><button type="button" class="ghost" id="scanStop">Stop</button></div>
+    <label class="drop sec"><input type="file" id="scan" accept="image/*"><span><b>Or choose a photo of the barcode</b><br><span class="note">Any angle is fine, as long as the barcode is in focus</span></span></label>
+    <form id="isbnForm" class="row"><input id="isbnIn" inputmode="numeric" maxlength="20" placeholder="Or type the ISBN number" aria-label="ISBN number"><button class="ghost" type="submit">Look up</button></form>
     <div class="status" id="scanStatus" aria-live="polite"></div>
     <h2 class="sec">Or search by title</h2>
     <form id="searchForm" class="row"><input id="sq" placeholder="Title, author, or both" aria-label="Search for a book" required><button type="submit">Search</button></form>

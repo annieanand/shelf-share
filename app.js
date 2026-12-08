@@ -147,6 +147,8 @@ function editorHTML(b) {
   const opts = coverFor === b.id ? coverOpts : [];
   return `<div class="editor card"><label>Cover</label><div class="lead">${cov({ ...b, coverPhoto: photo, coverUrl: url }, 1)}<div class="row" style="margin:0"><button type="button" class="ghost" id="edFindCovers">Find covers online</button><label class="ghostbtn">${photo ? 'Change photo' : 'Use my own photo'}<input type="file" accept="image/*" data-cover style="position:absolute;opacity:0;width:1px;height:1px"></label>${photo ? '<button type="button" class="ghost" id="edNoPhoto">Remove my photo</button>' : ''}</div></div><p class="note" id="edCoverNote">Pick a cover from the web, or snap the front of your copy.</p>${opts.length ? `<div class="covopts" role="group" aria-label="Covers found online">${opts.map((u, i) => `<button type="button" class="covopt${u === url && !photo ? ' on' : ''}" data-covopt="${i}" aria-label="Use cover ${i + 1}" aria-pressed="${u === url && !photo}"><img src="${esc(u)}" alt="" loading="lazy"></button>`).join('')}</div>` : ''}
   <label>Your rating</label><div class="starpick" role="group" aria-label="Your rating">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-star="${n}" aria-label="${n} star${n > 1 ? 's' : ''}" aria-pressed="${v.rating === n}">${n <= v.rating ? '★' : '☆'}</button>`).join('')}</div>
+  <label for="edTitle">Title</label><input id="edTitle" data-ed="title" maxlength="200" value="${esc(v.title)}">
+  <label for="edAuthor">Author</label><input id="edAuthor" data-ed="author" maxlength="120" value="${esc(v.author)}">
   <label for="edRev">Your take (what neighbors should know)</label><textarea id="edRev" data-ed="review" maxlength="600">${esc(v.review)}</textarea>
   <label for="edGenre">Genre</label><select id="edGenre" data-ed="genre">${GENRES.map(g => `<option${g === v.genre ? ' selected' : ''}>${esc(g)}</option>`).join('')}</select>
   <label for="edDesc">Description</label><textarea id="edDesc" data-ed="description" maxlength="1500">${esc(v.description)}</textarea>
@@ -211,7 +213,9 @@ document.addEventListener('click', async e => {
   else if (ds.covopt != null) { const u = coverOpts[+ds.covopt]; if (u) { ed.coverUrl = u; ed.coverPhoto = ''; renderMine(); const n = $('#edCoverNote'); if (n) n.textContent = 'Cover picked. Press Save to keep it.'; } }
   else if (t.id === 'edCancel') { editing = null; ed = {}; renderMine(); }
   else if (t.id === 'edSave') {
-    const id = editing, ch = {}; for (const k of ['rating', 'review', 'genre', 'description', 'coverPhoto', 'coverUrl', 'subjects']) if (k in ed) ch[k] = typeof ed[k] === 'string' ? ed[k].trim() : ed[k];
+    const id = editing, ch = {}; for (const k of ['title', 'author', 'rating', 'review', 'genre', 'description', 'coverPhoto', 'coverUrl', 'subjects']) if (k in ed) ch[k] = typeof ed[k] === 'string' ? ed[k].trim() : ed[k];
+    if ('title' in ch && !ch.title) { toast('A book needs a title.'); return; }
+    if (ch.title) ch.title = ch.title.slice(0, 200); if ('author' in ch) ch.author = ch.author.slice(0, 120);
     editing = null; ed = {}; renderMine(); if (Object.keys(ch).length) updateDoc(doc(db, 'books', id), ch).then(() => toast('Saved.')).catch(fail);
   } else if (ds.add != null) { const r = results[+ds.add]; if (r) addBook(r, t); }
   else if (ds.pick != null) { const b = picks[+ds.pick]; if (!b) return; sel = b.id; location.hash = '#browse'; setTimeout(() => { render(); $('#detail').scrollIntoView({ block: 'start' }); }, 30); }
@@ -325,26 +329,78 @@ $('#searchForm').onsubmit = async e => {
 };
 $('#manual').onsubmit = e => { e.preventDefault(); const title = $('#mt').value.trim(); if (!title) return; addBook({ title, author: $('#ma').value.trim(), genre: $('#mg').value, genreSet: !!$('#mg').value, coverUrl: '', isbn: '', olKey: '', description: '' }); $('#mt').value = $('#ma').value = ''; };
 
-/* barcode scanning */
+/* barcode scanning: tries several crops and sizes of a photo, or scans live from the camera */
 const isbnOk = s => /^97[89]\d{10}$/.test(s);
-async function readBarcode(file) {
-  if ('BarcodeDetector' in window) {
-    try { const bd = new BarcodeDetector({ formats: ['ean_13'] }); const bm = await createImageBitmap(file); const found = await bd.detect(bm); const v = found.map(f => f.rawValue).find(isbnOk); if (v) return v; } catch { }
-  }
-  if (!window.ZXing) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js'; s.onload = ok; s.onerror = no; document.head.append(s); });
-  const url = URL.createObjectURL(file);
-  try { const hints = new Map([[window.ZXing.DecodeHintType.TRY_HARDER, true]]); const res = await new window.ZXing.BrowserMultiFormatReader(hints).decodeFromImageUrl(url); const v = String(res.getText()); return isbnOk(v) ? v : ''; }
-  catch { return ''; } finally { URL.revokeObjectURL(url); }
+function isbn10to13(d) { const b = '978' + d.slice(0, 9); let sum = 0; for (let i = 0; i < 12; i++) sum += +b[i] * (i % 2 ? 3 : 1); return b + ((10 - sum % 10) % 10); }
+function cleanIsbn(raw) {
+  const d = String(raw || '').toUpperCase().replace(/[^0-9X]/g, '');
+  if (isbnOk(d)) return d;
+  if (/^\d{9}[\dX]$/.test(d)) return isbn10to13(d);
+  return '';
 }
+async function loadZX() {
+  if (!window.ZXing) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js'; s.onload = ok; s.onerror = no; document.head.append(s); });
+  return window.ZXing;
+}
+function zxHints(ZX) { return new Map([[ZX.DecodeHintType.TRY_HARDER, true], [ZX.DecodeHintType.POSSIBLE_FORMATS, [ZX.BarcodeFormat.EAN_13, ZX.BarcodeFormat.UPC_A, ZX.BarcodeFormat.EAN_8]]]); }
+// Phone photos are big, tilted and often have the barcode off to one side, so try a few versions.
+function photoVariants(bm) {
+  const out = [], W = bm.width, H = bm.height;
+  const make = (sx, sy, sw, sh, max, rot, boost) => {
+    const k = Math.min(1, max / Math.max(sw, sh)), w = Math.round(sw * k), h = Math.round(sh * k);
+    const c = document.createElement('canvas'); c.width = rot ? h : w; c.height = rot ? w : h; const x = c.getContext('2d');
+    if (boost) x.filter = 'grayscale(1) contrast(1.8)';
+    if (rot) { x.translate(h, 0); x.rotate(Math.PI / 2); }
+    x.drawImage(bm, sx, sy, sw, sh, 0, 0, w, h); return c;
+  };
+  out.push(make(0, 0, W, H, 1400), make(0, 0, W, H, 900));
+  out.push(make(W * .15, H * .15, W * .7, H * .7, 1200), make(0, H * .25, W, H * .5, 1400));
+  out.push(make(0, 0, W, H, 1200, false, true), make(0, 0, W, H, 1200, true), make(W * .15, H * .15, W * .7, H * .7, 1200, true, true));
+  return out;
+}
+async function readBarcode(file) {
+  const bm = await createImageBitmap(file), vars = photoVariants(bm);
+  if ('BarcodeDetector' in window) {
+    try { const bd = new BarcodeDetector({ formats: ['ean_13', 'upc_a', 'ean_8'] });
+      for (const c of [bm, ...vars]) { const v = (await bd.detect(c)).map(f => cleanIsbn(f.rawValue)).find(Boolean); if (v) return v; } } catch { }
+  }
+  const ZX = await loadZX(); const reader = new ZX.BrowserMultiFormatReader(zxHints(ZX));
+  for (const c of vars) { try { const v = cleanIsbn((await reader.decodeFromImageUrl(c.toDataURL('image/jpeg', .9))).getText()); if (v) return v; } catch { } }
+  return '';
+}
+async function showIsbn(isbn) {
+  const st = $('#scanStatus'); st.textContent = `Found ISBN ${isbn}. Looking it up…`;
+  const b = await byIsbn(isbn);
+  if (!b) { st.textContent = `ISBN ${isbn} isn’t in the book databases. Search by title or add it by hand.`; return; }
+  results = [b]; renderResults(); st.textContent = 'Is this the one?';
+}
+let live = null;
+function stopLive() { if (live) { try { live.reset(); } catch { } live = null; } $('#scanBox').hidden = true; $('#liveScan').hidden = false; }
+$('#liveScan').onclick = async () => {
+  const st = $('#scanStatus'); st.textContent = 'Starting the camera…';
+  try {
+    const ZX = await loadZX(); live = new ZX.BrowserMultiFormatReader(zxHints(ZX), 300);
+    $('#scanBox').hidden = false; $('#liveScan').hidden = true;
+    await live.decodeFromConstraints({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } } }, $('#scanVideo'), res => {
+      const v = res && cleanIsbn(res.getText()); if (!v || !live) return;
+      stopLive(); if (navigator.vibrate) navigator.vibrate(60); showIsbn(v).catch(() => st.textContent = 'Something went wrong looking that up. Try again.');
+    });
+    st.textContent = 'Point the camera at the barcode on the back. Hold steady about a hand’s width away.';
+  } catch { stopLive(); st.textContent = 'Couldn’t open the camera. Allow camera access, or take a photo instead.'; }
+};
+$('#scanStop').onclick = () => { stopLive(); $('#scanStatus').textContent = ''; };
+addEventListener('hashchange', () => { if (live && location.hash !== '#add') stopLive(); });
+$('#isbnForm').onsubmit = e => {
+  e.preventDefault(); const v = cleanIsbn($('#isbnIn').value);
+  if (!v) { $('#scanStatus').textContent = 'That doesn’t look like an ISBN. It’s the 10 or 13 digit number above the barcode.'; return; }
+  $('#isbnIn').value = ''; showIsbn(v).catch(() => $('#scanStatus').textContent = 'Something went wrong looking that up. Try again.');
+};
 $('#scan').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return; const st = $('#scanStatus'); st.textContent = 'Reading the barcode…';
   try {
     const isbn = await readBarcode(f);
-    if (!isbn) { st.textContent = 'Couldn’t read a book barcode. Try closer and straight on, or search by title.'; return; }
-    st.textContent = `Found ISBN ${isbn}. Looking it up…`;
-    const b = await byIsbn(isbn);
-    if (!b) { st.textContent = `ISBN ${isbn} isn’t in the book databases. Search by title or add it by hand.`; return; }
-    results = [b]; renderResults(); st.textContent = 'Is this the one?';
+    if (!isbn) { st.textContent = 'Couldn’t read a barcode in that photo. Try Scan with camera, or type the number under the barcode.'; return; }
+    await showIsbn(isbn);
   } catch { st.textContent = 'Something went wrong reading that photo. Try again.'; }
 };
 
