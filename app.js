@@ -31,6 +31,7 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
+let coverOpts = [], coverFor = null;
 let me = null, myName = '', books = [], incoming = [], outgoing = [], sel = null, editing = null, ed = {}, results = [], picks = [];
 let unsubs = [];
 
@@ -134,8 +135,9 @@ function renderMine() {
 }
 function editorHTML(b) {
   const v = { ...b, ...ed };
-  const photo = 'coverPhoto' in ed ? ed.coverPhoto : b.coverPhoto;
-  return `<div class="editor card"><label>Cover</label><div class="lead">${cov({ ...b, coverPhoto: photo }, 1)}<div class="row" style="margin:0"><label class="ghostbtn">${photo ? 'Change photo' : 'Use my own photo'}<input type="file" accept="image/*" data-cover style="position:absolute;opacity:0;width:1px;height:1px"></label>${photo ? '<button type="button" class="ghost" id="edNoPhoto">Remove my photo</button>' : ''}</div></div><p class="note" id="edCoverNote">Snap the front of the book. It’s shrunk to a small picture before saving.</p>
+  const photo = 'coverPhoto' in ed ? ed.coverPhoto : b.coverPhoto, url = 'coverUrl' in ed ? ed.coverUrl : b.coverUrl;
+  const opts = coverFor === b.id ? coverOpts : [];
+  return `<div class="editor card"><label>Cover</label><div class="lead">${cov({ ...b, coverPhoto: photo, coverUrl: url }, 1)}<div class="row" style="margin:0"><button type="button" class="ghost" id="edFindCovers">Find covers online</button><label class="ghostbtn">${photo ? 'Change photo' : 'Use my own photo'}<input type="file" accept="image/*" data-cover style="position:absolute;opacity:0;width:1px;height:1px"></label>${photo ? '<button type="button" class="ghost" id="edNoPhoto">Remove my photo</button>' : ''}</div></div><p class="note" id="edCoverNote">Pick a cover from the web, or snap the front of your copy.</p>${opts.length ? `<div class="covopts" role="group" aria-label="Covers found online">${opts.map((u, i) => `<button type="button" class="covopt${u === url && !photo ? ' on' : ''}" data-covopt="${i}" aria-label="Use cover ${i + 1}" aria-pressed="${u === url && !photo}"><img src="${esc(u)}" alt="" loading="lazy"></button>`).join('')}</div>` : ''}
   <label>Your rating</label><div class="starpick" role="group" aria-label="Your rating">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-star="${n}" aria-label="${n} star${n > 1 ? 's' : ''}" aria-pressed="${v.rating === n}">${n <= v.rating ? '★' : '☆'}</button>`).join('')}</div>
   <label for="edRev">Your take (what neighbors should know)</label><textarea id="edRev" data-ed="review" maxlength="600">${esc(v.review)}</textarea>
   <label for="edGenre">Genre</label><select id="edGenre" data-ed="genre">${GENRES.map(g => `<option${g === v.genre ? ' selected' : ''}>${esc(g)}</option>`).join('')}</select>
@@ -167,12 +169,15 @@ document.addEventListener('click', async e => {
   } else if (ds.remove) {
     if (t.textContent !== 'Remove for good?') { t.textContent = 'Remove for good?'; return; }
     deleteDoc(doc(db, 'books', ds.remove)).catch(fail);
-  } else if (ds.edit) { editing = ds.edit; ed = {}; renderMine(); }
+  } else if (ds.edit) { editing = ds.edit; ed = {}; coverOpts = []; coverFor = null; renderMine(); }
   else if (ds.star) { const b = books.find(x => x.id === editing); const n = +ds.star; ed.rating = ({ ...b, ...ed }.rating === n) ? 0 : n; renderMine(); }
   else if (t.id === 'edNoPhoto') { ed.coverPhoto = ''; renderMine(); }
+  else if (t.id === 'edFindCovers') { const b = books.find(x => x.id === editing); if (!b) return; t.disabled = true; const note = $('#edCoverNote'); if (note) note.textContent = 'Looking for covers…';
+    const found = await findCovers(b); coverFor = b.id; coverOpts = found; renderMine(); const n = $('#edCoverNote'); if (n) n.textContent = found.length ? `Found ${found.length}. Tap one to use it.` : 'No covers found online. You can snap your own instead.'; }
+  else if (ds.covopt != null) { const u = coverOpts[+ds.covopt]; if (u) { ed.coverUrl = u; ed.coverPhoto = ''; renderMine(); const n = $('#edCoverNote'); if (n) n.textContent = 'Cover picked. Press Save to keep it.'; } }
   else if (t.id === 'edCancel') { editing = null; ed = {}; renderMine(); }
   else if (t.id === 'edSave') {
-    const id = editing, ch = {}; for (const k of ['rating', 'review', 'genre', 'description', 'coverPhoto']) if (k in ed) ch[k] = typeof ed[k] === 'string' ? ed[k].trim() : ed[k];
+    const id = editing, ch = {}; for (const k of ['rating', 'review', 'genre', 'description', 'coverPhoto', 'coverUrl']) if (k in ed) ch[k] = typeof ed[k] === 'string' ? ed[k].trim() : ed[k];
     editing = null; ed = {}; renderMine(); if (Object.keys(ch).length) updateDoc(doc(db, 'books', id), ch).then(() => toast('Saved.')).catch(fail);
   } else if (ds.add != null) { const r = results[+ds.add]; if (r) addBook(r, t); }
   else if (ds.pick != null) { const b = picks[+ds.pick]; if (!b) return; sel = b.id; location.hash = '#browse'; setTimeout(() => { render(); $('#detail').scrollIntoView({ block: 'start' }); }, 30); }
@@ -183,6 +188,22 @@ $('#mybooks').addEventListener('change', async e => {
   if (e.target.matches('[data-cover]')) { const f = e.target.files[0]; if (!f) return; const note = $('#edCoverNote'); if (note) note.textContent = 'Shrinking your photo…';
     try { ed.coverPhoto = await shrinkCover(f); renderMine(); } catch { if (note) note.textContent = 'That photo didn’t work. Try another one.'; } }
 });
+/* find cover options online: Open Library editions plus Google Books (free, no key) */
+async function findCovers(b) {
+  const out = [], add = u => { u = safeImg(u); if (u && !out.includes(u)) out.push(u); };
+  const q = `title=${encodeURIComponent(b.title)}${b.author ? '&author=' + encodeURIComponent(b.author) : ''}`;
+  try {
+    const j = await getJSON(`https://openlibrary.org/search.json?${q}&fields=key,cover_i&limit=5`);
+    for (const d of j.docs || []) if (d.cover_i) add(`https://covers.openlibrary.org/b/id/${Number(d.cover_i) | 0}-M.jpg`);
+    const key = (j.docs || []).map(d => d.key).find(k => /^\/works\/OL\d+W$/.test(k || ''));
+    if (key) { const e = await getJSON(`https://openlibrary.org${key}/editions.json?limit=40`); for (const ed of e.entries || []) for (const c of (ed.covers || []).slice(0, 1)) if (Number(c) > 0) add(`https://covers.openlibrary.org/b/id/${Number(c) | 0}-M.jpg`); }
+  } catch { }
+  try {
+    const g = await getJSON('https://www.googleapis.com/books/v1/volumes?maxResults=10&q=' + encodeURIComponent(`intitle:${b.title}${b.author ? ' inauthor:' + b.author : ''}`));
+    for (const it of g.items || []) add(String(it.volumeInfo?.imageLinks?.thumbnail || '').replace(/^http:/, 'https:'));
+  } catch { }
+  return out.slice(0, 12);
+}
 /* free covers: shrink to a small JPEG in the browser and store it with the book (no paid file storage) */
 async function shrinkCover(file) {
   const bm = await createImageBitmap(file); const W = 240, H = 360; const c = document.createElement('canvas'); c.width = W; c.height = H;
